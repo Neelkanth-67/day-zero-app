@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -79,7 +79,8 @@ async function gh(method, body) {
 }
 async function fetchDoc() {
   const res = await gh("GET");
-  if (res.status === 401 || res.status === 403) throw Object.assign(new Error("key"), { code: "key" });
+  if (res.status === 401) throw Object.assign(new Error("key"), { code: "key" });
+  if (res.status === 403) throw Object.assign(new Error("perm"), { code: "perm" });
   if (res.status === 404) throw Object.assign(new Error("missing"), { code: "missing" });
   if (!res.ok) throw new Error("GitHub said " + res.status);
   const j = await res.json();
@@ -398,7 +399,7 @@ function bindSetup() {
     if (!k) return;
     $("#unlock").disabled = true; err.hidden = true; S.token = k;
     try { const { doc, sha } = await fetchDoc(); S.doc = doc; S.sha = sha; S.loadedAt = Date.now(); ls.set("dz.token", k); ls.set("dz.cache." + USER, doc); render(); }
-    catch (e) { S.token = ""; err.textContent = e.code === "key" ? "That key didn't work. Check you copied all of it." : e.code === "missing" ? "Your job list isn't set up yet. Tell Ganesh." : "Couldn't reach GitHub. Check your internet."; err.hidden = false; $("#unlock").disabled = false; }
+    catch (e) { S.token = ""; err.textContent = e.code === "key" ? "That key didn't work. Check you copied all of it." : e.code === "perm" ? "The key works but can't open your job list. Ask Ganesh to give it Contents: Read and write." : e.code === "missing" ? "Your job list isn't set up yet. Tell Ganesh." : "Couldn't reach GitHub. Check your internet."; err.hidden = false; $("#unlock").disabled = false; }
   };
 }
 
