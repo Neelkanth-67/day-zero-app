@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
