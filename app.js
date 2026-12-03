@@ -1,0 +1,422 @@
+/* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
+"use strict";
+const VERSION = "1.0.0";
+const CFG = {
+  owner: "Neelkanth-67",
+  repo: "day-zero-data",
+  users: { sanjana: { name: "Sanjana", path: "sanjana/jobs.json" } },
+  defaultUser: "sanjana",
+};
+const STAGES = [
+  { key: "new", label: "New", title: "New jobs" },
+  { key: "apply", label: "To apply", title: "To apply" },
+  { key: "applied", label: "Applied", title: "Applied, waiting" },
+  { key: "talks", label: "Talks", title: "Interviews and offers" },
+  { key: "closed", label: "Closed", title: "Skipped and not selected" },
+];
+const SKIP_REASONS = ["Pay too low", "Wrong location", "Too junior", "Too senior", "Not my kind of role", "Company not for me", "Role closed", "Already applied", "Other"];
+const OUT_REASONS = ["No reply", "Rejected after screening", "Rejected after interview", "Role closed or on hold", "I withdrew", "Other"];
+const SELF_APPLY = ["Easy Apply", "Naukri Apply", "iimjobs Apply"];
+const DAY = 86400000;
+
+const $ = (s, el = document) => el.querySelector(s);
+const ls = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+
+/* ---------- state ---------- */
+const urlUser = new URLSearchParams(location.search).get("u");
+if (urlUser && CFG.users[urlUser]) ls.set("dz.user", urlUser);
+const USER = CFG.users[ls.get("dz.user", CFG.defaultUser)] ? ls.get("dz.user", CFG.defaultUser) : CFG.defaultUser;
+const ME = CFG.users[USER];
+const S = {
+  token: ls.get("dz.token", ""),
+  doc: ls.get("dz.cache." + USER, null),
+  sha: null,
+  stage: ls.get("dz.stage", "new"),
+  newView: ls.get("dz.newView", "swipe"),
+  seen: new Set(ls.get("dz.seen." + USER, [])),
+  loading: false, loadedAt: 0, pending: 0, open: null,
+};
+
+/* ---------- helpers ---------- */
+function esc(v) { return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+const safeUrl = (u) => typeof u === "string" && /^https:\/\//i.test(u);
+const ts = (v) => { if (!v) return null; const t = new Date(v).getTime(); return Number.isFinite(t) ? t : null; };
+function day(v) { const t = ts(v); return t === null ? "" : new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short" }); }
+function when(t) { return new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); }
+function ago(v) { const t = ts(v); if (t === null) return ""; const d = Math.floor((Date.now() - t) / DAY); return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`; }
+function span(ms) { const h = Math.round(ms / 3600000); return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`; }
+const isoDate = (t) => new Date(t + 5.5 * 3600000).toISOString().slice(0, 10);
+const jobs = () => (S.doc && Array.isArray(S.doc.jobs) ? S.doc.jobs : []);
+const byId = (id) => jobs().find((j) => j.id === id);
+const scoreOf = (j) => (typeof j.score === "number" ? Math.round(j.score) : null);
+function stageOf(j) {
+  switch (j.status) {
+    case "approved": case "applying": case "needs_you": return "apply";
+    case "submitted": return "applied";
+    case "interview": case "offer": return "talks";
+    case "rejected": case "skipped": return "closed";
+    default: return "new";
+  }
+}
+function applyBy(j) { const d = ts(j.decidedAt); return d === null ? null : d + DAY; }
+function isDue(j) { return j.status === "submitted" && j.followUpOn && j.followUpOn <= isoDate(Date.now()); }
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2600); }
+
+/* ---------- GitHub storage ---------- */
+function b64enc(str) { const bytes = new TextEncoder().encode(str); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); }
+function b64dec(b64) { const bin = atob(b64.replace(/\s/g, "")); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return new TextDecoder().decode(bytes); }
+async function gh(method, body) {
+  const res = await fetch(`https://api.github.com/repos/${CFG.owner}/${CFG.repo}/contents/${ME.path}`, {
+    method, cache: "no-store",
+    headers: { Authorization: `Bearer ${S.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return res;
+}
+async function fetchDoc() {
+  const res = await gh("GET");
+  if (res.status === 401 || res.status === 403) throw Object.assign(new Error("key"), { code: "key" });
+  if (res.status === 404) throw Object.assign(new Error("missing"), { code: "missing" });
+  if (!res.ok) throw new Error("GitHub said " + res.status);
+  const j = await res.json();
+  const doc = JSON.parse(b64dec(j.content));
+  if (!Array.isArray(doc.jobs)) doc.jobs = [];
+  return { doc, sha: j.sha };
+}
+async function load(quiet) {
+  if (S.loading) return;
+  S.loading = true; if (!quiet) render();
+  try {
+    const { doc, sha } = await fetchDoc();
+    S.doc = doc; S.sha = sha; S.loadedAt = Date.now();
+    ls.set("dz.cache." + USER, doc);
+  } catch (e) {
+    if (e.code === "key") { S.token = ""; ls.del("dz.token"); toast("That key no longer works. Ask Ganesh for a new one."); }
+    else toast(navigator.onLine ? "Couldn't refresh. Showing saved data." : "You're offline. Showing saved data.");
+  } finally { S.loading = false; render(); }
+}
+/* One save at a time. Each save re-applies the change on the newest file, so a scan writing at the same moment is never overwritten. */
+let chain = Promise.resolve();
+function saveJob(id, patch, msg) {
+  const j = byId(id); if (!j) return;
+  Object.assign(j, patch, { updatedAt: new Date().toISOString() });
+  ls.set("dz.cache." + USER, S.doc);
+  S.pending++; render();
+  chain = chain.then(async () => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0 || !S.sha) { const fresh = await fetchDoc(); S.sha = fresh.sha; mergeLocal(fresh.doc); }
+      const res = await gh("PUT", { message: `${ME.name}: ${msg}`, content: b64enc(JSON.stringify(S.doc, null, 1)), sha: S.sha });
+      if (res.ok) { S.sha = (await res.json()).content.sha; return; }
+      if (res.status !== 409 && res.status !== 422) throw new Error("GitHub said " + res.status);
+    }
+    throw new Error("busy");
+  }).catch(() => { toast("Couldn't save that change. Pull to refresh and try again."); load(true); })
+    .finally(() => { S.pending--; render(); });
+}
+/* Keep the newest file from GitHub, then lay this phone's unsaved edits on top (newest updatedAt wins per job). */
+function mergeLocal(fresh) {
+  const mine = new Map(jobs().map((j) => [j.id, j]));
+  fresh.jobs = fresh.jobs.map((f) => { const m = mine.get(f.id); return m && (ts(m.updatedAt) || 0) > (ts(f.updatedAt) || 0) ? m : f; });
+  S.doc = fresh;
+}
+
+/* ---------- actions ---------- */
+function act(a, id) {
+  const j = byId(id); if (!j) return;
+  const now = new Date().toISOString();
+  switch (a) {
+    case "shortlist": saveJob(id, { status: "approved", decidedAt: now }, `shortlisted ${j.company}`); toast("Shortlisted. Apply within 24 hours."); break;
+    case "later": saveJob(id, { status: "later" }, `parked ${j.company}`); toast("Parked for later."); break;
+    case "skip": return reasonSheet(id, "skip");
+    case "reason": return reasonSheet(id, "reason");
+    case "unshortlist": case "unskip": saveJob(id, { status: "review" }, `moved ${j.company} back to New`); break;
+    case "applied": saveJob(id, { status: "submitted", appliedAt: now, followUpOn: isoDate(Date.now() + 7 * DAY) }, `applied to ${j.company}`); toast("Applied. Follow-up set for 7 days."); break;
+    case "followed": saveJob(id, { followUpOn: isoDate(Date.now() + 7 * DAY), followUps: (j.followUps || 0) + 1 }, `followed up with ${j.company}`); toast("Next follow-up in 7 days."); break;
+    case "interview": saveJob(id, { status: "interview" }, `interview with ${j.company}`); toast("Interview! Add the date in the job."); break;
+    case "offer": saveJob(id, { status: "offer", offerAt: now }, `offer from ${j.company}`); toast("Offer. Huge."); break;
+    case "backtalks": saveJob(id, { status: "interview" }, `moved ${j.company} back to interviewing`); break;
+    case "rejected": return reasonSheet(id, "out");
+    case "outreason": return reasonSheet(id, "outreason");
+    case "reopen": saveJob(id, { status: "submitted" }, `reopened ${j.company}`); break;
+  }
+  if (S.open === id) openJob(id);
+}
+
+/* ---------- render: main ---------- */
+function render() {
+  const app = $("#app");
+  if (!S.token) { app.innerHTML = setupHtml(); bindSetup(); return; }
+  if (!S.doc) { app.innerHTML = `<div class="empty" style="margin-top:20vh"><b>Loading your jobs…</b>First load needs the internet.</div>`; return; }
+  const counts = Object.fromEntries(STAGES.map((s) => [s.key, 0]));
+  jobs().forEach((j) => counts[stageOf(j)]++);
+  const newCount = jobs().filter((j) => j.status === "review" && !S.seen.has(j.id)).length;
+  const overdue = jobs().filter((j) => stageOf(j) === "apply" && applyBy(j) !== null && Date.now() > applyBy(j)).length;
+  const due = jobs().filter(isDue).length;
+  const subs = { new: newCount ? `${newCount} unseen` : "", apply: overdue ? `${overdue} overdue` : "", applied: due ? `${due} follow up` : "" };
+  const last = S.doc.lastScanAt ? `Last scan ${ago(S.doc.lastScanAt)}.` : "No scan yet.";
+  const standalone = window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  app.innerHTML = `
+    <header class="head">
+      <div><h1>Hi ${esc(ME.name)}</h1>
+        <p class="hello">${newCount ? `<strong>${newCount} new job${newCount > 1 ? "s" : ""}</strong> to look at. ` : ""}${esc(last)}</p></div>
+      <div class="icons">
+        <button class="icon ${S.loading || S.pending ? "spin" : ""}" data-do="refresh" aria-label="Refresh">⟳</button>
+        <button class="icon" data-do="settings" aria-label="Settings">⚙</button>
+      </div>
+    </header>
+    ${!standalone && /iPhone|iPad/.test(navigator.userAgent) && !ls.get("dz.hideInstall", false) ? `<div class="box next"><p><strong>Install it:</strong> tap Share, then <strong>Add to Home Screen</strong>.</p><div class="actions" style="margin-top:8px"><button class="b quiet" data-do="hideInstall">Got it</button></div></div>` : ""}
+    <nav class="strip" role="tablist">${STAGES.map((s) => `
+      <button class="stage" role="tab" aria-selected="${S.stage === s.key}" data-stage="${s.key}">
+        <span class="label">${s.label}</span><span class="count">${counts[s.key]}</span>
+        <span class="sub ${s.key === "apply" ? "bad" : ""}">${esc(subs[s.key] || "")}</span></button>`).join("")}
+    </nav>
+    ${stageHtml()}
+    <p class="foot">Day Zero ${VERSION}${S.pending ? " · saving…" : ""}</p>`;
+}
+
+function stageHtml() {
+  const st = STAGES.find((s) => s.key === S.stage) || STAGES[0];
+  let list = jobs().filter((j) => stageOf(j) === st.key);
+  const sorters = {
+    new: (a, b) => (a.status === "review" ? 0 : 1) - (b.status === "review" ? 0 : 1) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1),
+    apply: (a, b) => (applyBy(a) ?? 9e15) - (applyBy(b) ?? 9e15),
+    applied: (a, b) => (a.followUpOn || "9") .localeCompare(b.followUpOn || "9"),
+    talks: (a, b) => (a.status === "offer" ? 0 : 1) - (b.status === "offer" ? 0 : 1),
+    closed: (a, b) => (ts(b.updatedAt) || 0) - (ts(a.updatedAt) || 0),
+  };
+  list.sort(sorters[st.key]);
+  const toggle = st.key === "new" ? `<div class="seg"><button data-view="swipe" aria-pressed="${S.newView === "swipe"}">Swipe</button><button data-view="list" aria-pressed="${S.newView === "list"}">List</button></div>` : "";
+  let body;
+  if (st.key === "new" && S.newView === "swipe") body = deckHtml(list.filter((j) => j.status === "review"), list.length);
+  else if (!list.length) body = emptyHtml(st.key);
+  else body = `<ul class="list">${list.map((j) => `<li>${rowHtml(j)}</li>`).join("")}</ul>`;
+  return `<div class="bar"><h2>${st.title}</h2>${toggle}</div>${body}`;
+}
+
+function emptyHtml(k) {
+  const m = {
+    new: ["All caught up", "New jobs land after the Wednesday and Saturday scans."],
+    apply: ["Nothing to apply for", "Shortlist a job from New and it shows up here."],
+    applied: ["No applications out", "Mark a job applied and it waits here for a reply."],
+    talks: ["No interviews yet", "They'll come. Keep applying."],
+    closed: ["Nothing closed", "Skipped jobs and rejections go here."],
+  }[k];
+  return `<div class="empty"><b>${m[0]}</b>${m[1]}</div>`;
+}
+
+function rowMeta(j) {
+  const out = [];
+  if (j.sample) out.push(`<span class="pill">Sample</span>`);
+  if (j.location) out.push(esc(j.location));
+  switch (j.status) {
+    case "review": out.push(S.seen.has(j.id) ? "" : `<span class="due">New</span>`); if (j.source) out.push(esc(j.source)); break;
+    case "later": out.push("Parked"); break;
+    case "internal": out.push(`<span class="bad">Your employer</span>`); break;
+    case "approved": case "applying": case "needs_you": {
+      if (j.status === "needs_you") out.push(`<span class="bad">Needs you</span>`); else out.push(esc(j.method || "Apply on site"));
+      const a = applyBy(j);
+      if (a !== null) out.push(Date.now() > a ? `<span class="bad">Overdue by ${span(Date.now() - a)}</span>` : `<span class="due">Apply by ${esc(when(a))}</span>`);
+      break;
+    }
+    case "submitted": if (j.appliedAt) out.push(`Applied ${day(j.appliedAt)}`); if (j.followUpOn) out.push(isDue(j) ? `<span class="due">Follow up now</span>` : `Follow up ${day(j.followUpOn)}`); break;
+    case "interview": out.push(`<span class="good">Interviewing</span>`); if (j.interviewAt) out.push(esc(when(ts(j.interviewAt)))); break;
+    case "offer": out.push(`<span class="good">Offer</span>`); break;
+    case "rejected": out.push("Not selected"); if (j.outcomeReason) out.push(esc(j.outcomeReason === "Other" && j.outcomeNote ? j.outcomeNote : j.outcomeReason)); break;
+    case "skipped": out.push("Skipped"); if (j.skipReason) out.push(esc(j.skipReason === "Other" && j.skipNote ? j.skipNote : j.skipReason)); break;
+  }
+  return out.filter(Boolean).map((x) => `<span>${x}</span>`).join("");
+}
+function rowHtml(j) {
+  const n = scoreOf(j);
+  return `<button class="row" data-open="${esc(j.id)}"><span class="num ${n !== null && n >= 75 ? "top" : ""}">${n ?? "–"}<small>score</small></span>
+    <span><span class="t">${esc(j.role || "Untitled role")}</span><span class="c">${esc(j.company)}</span><span class="m">${rowMeta(j)}</span></span></button>`;
+}
+
+/* ---------- swipe deck ---------- */
+function deckHtml(list, totalNew) {
+  if (!list.length) return emptyHtml("new") + (totalNew ? `<p class="hint">You have ${totalNew} parked job${totalNew > 1 ? "s" : ""} in the List view.</p>` : "");
+  const card = (j, back) => `<div class="card ${back ? "back" : ""}" ${back ? "" : `id="top" data-id="${esc(j.id)}"`}>
+      <span class="stamp yes">SHORTLIST</span><span class="stamp no">SKIP</span>
+      <div class="score">${scoreOf(j) ?? "–"}<small>/100 · ${esc(j.fit || "")}</small></div>
+      <h3>${esc(j.role || "Untitled role")}</h3>
+      <div class="c">${esc(j.company)}${j.location ? ` · ${esc(j.location)}` : ""}${j.sample ? ` <span class="pill">Sample</span>` : ""}</div>
+      ${j.why ? `<div class="why">${esc(j.why)}</div>` : ""}
+      ${j.gaps ? `<div class="gaps">Gaps: ${esc(j.gaps)}</div>` : ""}
+      <div class="more"><button class="b quiet" data-open="${esc(j.id)}">See details</button></div></div>`;
+  return `<div class="deck">${list[1] ? card(list[1], true) : ""}${card(list[0], false)}</div>
+    <div class="deckbtns"><button class="b danger" data-act="skip" data-id="${esc(list[0].id)}">Skip</button>
+      <button class="b" data-act="later" data-id="${esc(list[0].id)}">Later</button>
+      <button class="b primary" data-act="shortlist" data-id="${esc(list[0].id)}">Shortlist</button></div>
+    <p class="hint">${list.length} to go. Swipe right to shortlist, left to skip.</p>`;
+}
+function bindDeck() {
+  const card = $("#top"); if (!card) return;
+  S.seen.add(card.dataset.id); ls.set("dz.seen." + USER, [...S.seen]);
+  let x0 = null, y0 = 0, dx = 0;
+  const yes = $(".stamp.yes", card), no = $(".stamp.no", card);
+  card.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; x0 = e.clientX; y0 = e.clientY; card.setPointerCapture(e.pointerId); card.style.transition = "none"; });
+  card.addEventListener("pointermove", (e) => {
+    if (x0 === null) return; dx = e.clientX - x0; const dy = e.clientY - y0;
+    if (Math.abs(dy) > Math.abs(dx) * 1.5 && Math.abs(dx) < 20) return;
+    card.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`;
+    yes.style.opacity = Math.max(0, Math.min(1, dx / 100)); no.style.opacity = Math.max(0, Math.min(1, -dx / 100));
+  });
+  const end = () => {
+    if (x0 === null) return; x0 = null; card.style.transition = "";
+    const id = card.dataset.id;
+    if (dx > 100) { card.style.transform = "translateX(120%) rotate(18deg)"; setTimeout(() => act("shortlist", id), 180); }
+    else if (dx < -100) { card.style.transform = ""; yes.style.opacity = no.style.opacity = 0; act("skip", id); }
+    else { card.style.transform = ""; yes.style.opacity = no.style.opacity = 0; }
+    dx = 0;
+  };
+  card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
+}
+
+/* ---------- job sheet ---------- */
+function nextStep(j) {
+  const self = SELF_APPLY.includes(j.method);
+  const dl = (tone, text) => { const a = applyBy(j); if (a === null) return [tone, `Shortlisted. ${text}`]; if (Date.now() > a) return ["bad", `Overdue by ${span(Date.now() - a)}. ${text} If it has closed, skip it.`]; return [tone, `Apply by ${when(a)}. ${text}`]; };
+  switch (j.status) {
+    case "review": return ["", `Found${j.source ? ` on ${j.source}` : ""} ${ago(j.addedAt)}${j.postedAt ? `, posted ${ago(j.postedAt)}` : ""}. Shortlist it or skip it.`];
+    case "later": return ["", "Parked. Shortlist it when you're ready, or skip it."];
+    case "internal": return ["bad", "This role is at your current employer. Apply through the internal portal."];
+    case "approved": return dl("", self ? `Open the job, apply with ${j.method} using the answers below, then mark it applied.` : j.method === "Email" ? "Email your application with the resume below, then mark it applied." : "Apply on the company's site with the resume and answers below, then mark it applied.");
+    case "applying": return dl("", "Application in progress. Mark it applied once it's sent.");
+    case "needs_you": return dl("bad", `Needs you${j.needsReason ? `: ${j.needsReason}` : ""}.`);
+    case "submitted": return isDue(j) ? ["signal", "Follow-up is due. Nudge the recruiter or your referrer, then tap Followed up."] : ["", `Applied ${day(j.appliedAt)}.${j.followUpOn ? ` Follow up on ${day(j.followUpOn)} if you hear nothing.` : ""}`];
+    case "interview": return ["good", `Interviewing.${j.interviewAt ? ` Interview on ${when(ts(j.interviewAt))}.` : " Add the interview date below."}`];
+    case "offer": return ["good", "Offer received."];
+    case "rejected": return ["", `Not selected${j.outcomeReason ? `: ${j.outcomeReason}` : ""}. Reopen it if they get back in touch.`];
+    case "skipped": return ["", `Skipped${j.skipReason ? `: ${j.skipReason}` : ""}. Move it back to New if you change your mind.`];
+  }
+  return ["", ""];
+}
+function actionsFor(j) {
+  const b = (a, label, cls = "") => `<button class="b ${cls}" data-act="${a}" data-id="${esc(j.id)}">${label}</button>`;
+  const open = safeUrl(j.link) ? `<a class="btn" href="${esc(j.link)}" target="_blank" rel="noopener">Open job</a>` : "";
+  const m = {
+    review: [b("shortlist", "Shortlist", "primary"), b("later", "Later"), b("skip", "Skip", "danger"), open],
+    later: [b("shortlist", "Shortlist", "primary"), b("skip", "Skip", "danger"), open],
+    internal: [open, b("skip", "Skip")],
+    approved: [b("applied", "Mark applied", "primary"), open, b("skip", "Skip"), b("unshortlist", "Back to New", "quiet")],
+    submitted: [b("interview", "Got an interview", "primary"), b("followed", "Followed up"), b("rejected", "Not selected"), open],
+    interview: [b("offer", "Got an offer", "primary"), b("rejected", "Not selected"), open],
+    offer: [open, b("backtalks", "Back to interviewing", "quiet")],
+    rejected: [b("reopen", "Reopen"), b("outreason", j.outcomeReason ? "Change reason" : "Add a reason"), open],
+    skipped: [b("unskip", "Back to New"), b("reason", j.skipReason ? "Change reason" : "Add a reason"), open],
+  };
+  m.applying = m.needs_you = m.approved;
+  return `<div class="actions">${(m[j.status] || m.review).filter(Boolean).join("")}</div>`;
+}
+function openJob(id) {
+  const j = byId(id); if (!j) return closeSheet();
+  S.open = id; S.seen.add(id); ls.set("dz.seen." + USER, [...S.seen]);
+  const [tone, step] = nextStep(j);
+  const st = stageOf(j);
+  const answers = Array.isArray(j.answers) ? j.answers : [];
+  const kit = (j.resume || answers.length) ? `<details class="box" ${st === "apply" ? "open" : ""}><summary><b>Application kit</b></summary>
+      ${j.resume ? `<div class="kit-row"><span class="kq">Resume</span><span class="ka">${esc(j.resume)}</span>${safeUrl(j.resumeUrl) ? `<a class="b btn" href="${esc(j.resumeUrl)}" target="_blank" rel="noopener">Open</a>` : ""}</div>` : ""}
+      ${answers.map((a, i) => `<div class="kit-row"><span class="kq">${esc(a.q)}</span><span class="ka" id="ans-${i}">${esc(a.a)}</span><button class="b" data-copy="ans-${i}">Copy</button></div>`).join("")}</details>` : "";
+  const facts = [["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Source", j.source], ["Apply via", j.method],
+    ["Posted", j.postedAt ? `${day(j.postedAt)} (${ago(j.postedAt)})` : j.postedText], ["Found", j.addedAt ? `${day(j.addedAt)} (${ago(j.addedAt)})` : ""]].filter((f) => f[1]);
+  sheet(`
+    <div class="ptop"><div><h2>${esc(j.role || "Untitled role")}</h2><p>${esc(j.company)}${j.location ? ` · ${esc(j.location)}` : ""}</p></div>
+      <button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
+    ${j.sample ? `<p><span class="pill">Sample job for testing</span></p>` : ""}
+    <div class="box next ${tone}"><p>${esc(step)}</p></div>
+    ${actionsFor(j)}
+    ${j.why || j.gaps ? `<div class="box"><h4>Why it fits</h4>${j.why ? `<p>${esc(j.why)}</p>` : ""}${j.gaps ? `<p style="margin-top:8px;color:var(--muted)">Gaps: ${esc(j.gaps)}</p>` : ""}</div>` : ""}
+    <div class="box"><dl class="facts">${facts.map((f) => `<dt>${f[0]}</dt><dd>${esc(f[1])}</dd>`).join("")}</dl></div>
+    ${kit}
+    ${st === "talks" ? `<div class="box"><label class="f" for="iv">Interview date and time</label><input id="iv" type="datetime-local" value="${esc(j.interviewAt ? j.interviewAt.slice(0, 16) : "")}"><div class="actions" style="margin-top:8px"><button class="b" data-do="saveiv" data-id="${esc(j.id)}">Save date</button></div></div>` : ""}
+    <div class="box"><label class="f" for="mynote">My notes</label><textarea id="mynote" placeholder="Referrer, recruiter name, anything to remember">${esc(j.myNote || "")}</textarea>
+      <div class="actions" style="margin-top:8px"><button class="b" data-do="savenote" data-id="${esc(j.id)}">Save note</button></div></div>
+    ${j.note ? `<p class="foot" style="text-align:left">${esc(j.note)}</p>` : ""}`);
+}
+function reasonSheet(id, mode) {
+  const j = byId(id); const out = mode === "out" || mode === "outreason";
+  const list = out ? OUT_REASONS : SKIP_REASONS;
+  sheet(`<div class="ptop"><div><h2>${out ? "What happened?" : "Why skip it?"}</h2><p>${esc(j.role)} · ${esc(j.company)}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
+    <p class="hint" style="text-align:left">${out ? "Helps spot patterns." : "Your reasons teach the scan what to stop sending."}</p>
+    <div class="choices">${list.map((r) => `<button class="b" data-reason="${esc(r)}">${esc(r)}</button>`).join("")}</div>
+    <div id="otherbox" hidden><label class="f" for="other">In your words</label><input id="other" type="text"><div class="actions" style="margin-top:8px"><button class="b primary" data-reason-other="1">Save</button></div></div>`);
+  const pick = (r, note) => {
+    const now = new Date().toISOString();
+    if (mode === "skip") saveJob(id, { status: "skipped", skipReason: r, skipNote: note || "", decidedAt: now }, `skipped ${j.company}`);
+    else if (mode === "reason") saveJob(id, { skipReason: r, skipNote: note || "" }, `skip reason for ${j.company}`);
+    else if (mode === "out") saveJob(id, { status: "rejected", outcomeReason: r, outcomeNote: note || "", closedAt: now }, `not selected at ${j.company}`);
+    else saveJob(id, { outcomeReason: r, outcomeNote: note || "" }, `outcome reason for ${j.company}`);
+    closeSheet();
+  };
+  $("#sheet").onclick = (e) => {
+    if (e.target === $("#sheet") || e.target.closest("[data-do=close]")) return closeSheet();
+    const r = e.target.closest("[data-reason]");
+    if (r) { if (r.dataset.reason === "Other") { $("#otherbox").hidden = false; $("#other").focus(); } else pick(r.dataset.reason); }
+    if (e.target.closest("[data-reason-other]")) pick("Other", $("#other").value.trim());
+  };
+}
+function settingsSheet() {
+  sheet(`<div class="ptop"><div><h2>Settings</h2><p>Signed in as ${esc(ME.name)}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
+    <div class="box"><dl class="facts"><dt>Jobs</dt><dd>${jobs().length}</dd><dt>Last scan</dt><dd>${S.doc && S.doc.lastScanAt ? esc(when(ts(S.doc.lastScanAt))) : "None yet"}</dd><dt>Synced</dt><dd>${S.loadedAt ? esc(when(S.loadedAt)) : "Not this session"}</dd><dt>Version</dt><dd>${VERSION}</dd></dl></div>
+    <div class="box"><h4>On this phone</h4><p>Your access key is saved only on this phone. Remove it if you hand the phone to someone else.</p>
+      <div class="actions" style="margin-top:10px"><button class="b danger" data-do="forget">Remove key from this phone</button></div></div>`);
+}
+function sheet(html) {
+  const s = $("#sheet"); s.innerHTML = `<div class="panel"><div class="grab"></div>${html}</div>`; s.hidden = false; document.body.style.overflow = "hidden";
+  s.onclick = onSheetClick;
+}
+function closeSheet() { const s = $("#sheet"); s.hidden = true; s.innerHTML = ""; S.open = null; document.body.style.overflow = ""; render(); }
+function onSheetClick(e) {
+  if (e.target === $("#sheet")) return closeSheet();
+  const t = e.target.closest("[data-act],[data-do],[data-copy]"); if (!t) return;
+  if (t.dataset.act) return act(t.dataset.act, t.dataset.id);
+  if (t.dataset.copy) { const v = $("#" + t.dataset.copy).textContent; navigator.clipboard?.writeText(v).then(() => toast("Copied"), () => toast("Couldn't copy")); return; }
+  switch (t.dataset.do) {
+    case "close": return closeSheet();
+    case "savenote": saveJob(t.dataset.id, { myNote: $("#mynote").value.trim() }, "note"); toast("Note saved."); return;
+    case "saveiv": { const v = $("#iv").value; saveJob(t.dataset.id, { interviewAt: v ? new Date(v).toISOString() : "" }, "interview date"); toast("Date saved."); return openJob(t.dataset.id); }
+    case "forget": ls.del("dz.token"); ls.del("dz.cache." + USER); S.token = ""; S.doc = null; return closeSheet();
+  }
+}
+
+/* ---------- setup ---------- */
+function setupHtml() {
+  return `<div class="setup"><h1>Day Zero</h1>
+    <p class="hello">Hi ${esc(ME.name)}. Paste the access key Ganesh sent you. You only do this once on this phone.</p>
+    <div><label class="f" for="key">Access key</label><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></div>
+    <p class="err" id="err" hidden></p>
+    <button class="b primary" id="unlock">Unlock</button>
+    <ol><li>The key only opens your job list, nothing else.</li><li>It stays on this phone.</li></ol></div>`;
+}
+function bindSetup() {
+  $("#unlock").onclick = async () => {
+    const k = $("#key").value.trim(); const err = $("#err");
+    if (!k) return;
+    $("#unlock").disabled = true; err.hidden = true; S.token = k;
+    try { const { doc, sha } = await fetchDoc(); S.doc = doc; S.sha = sha; S.loadedAt = Date.now(); ls.set("dz.token", k); ls.set("dz.cache." + USER, doc); render(); }
+    catch (e) { S.token = ""; err.textContent = e.code === "key" ? "That key didn't work. Check you copied all of it." : e.code === "missing" ? "Your job list isn't set up yet. Tell Ganesh." : "Couldn't reach GitHub. Check your internet."; err.hidden = false; $("#unlock").disabled = false; }
+  };
+}
+
+/* ---------- events ---------- */
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#sheet")) return;
+  const t = e.target.closest("[data-stage],[data-view],[data-open],[data-act],[data-do]"); if (!t) return;
+  if (t.dataset.stage) { S.stage = t.dataset.stage; ls.set("dz.stage", S.stage); return render(); }
+  if (t.dataset.view) { S.newView = t.dataset.view; ls.set("dz.newView", S.newView); return render(); }
+  if (t.dataset.open) return openJob(t.dataset.open);
+  if (t.dataset.act) return act(t.dataset.act, t.dataset.id);
+  if (t.dataset.do === "refresh") return load(false);
+  if (t.dataset.do === "settings") return settingsSheet();
+  if (t.dataset.do === "hideInstall") { ls.set("dz.hideInstall", true); return render(); }
+});
+const _render = render;
+render = function () { _render(); if (S.token && S.doc && S.stage === "new" && S.newView === "swipe") bindDeck(); };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.token && Date.now() - S.loadedAt > 60000) load(true); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+render();
+if (S.token) load(true);
