@@ -1,15 +1,16 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.0.2";
+const VERSION = "1.1.0";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
-  users: { sanjana: { name: "Sanjana", path: "sanjana/jobs.json" } },
+  users: { sanjana: { name: "Sanjana", nick: "Mountain squirrel", path: "sanjana/jobs.json", profile: "sanjana/profile.json" } },
   defaultUser: "sanjana",
 };
 const STAGES = [
   { key: "new", label: "New", title: "New jobs" },
-  { key: "apply", label: "To apply", title: "To apply" },
+  { key: "referral", label: "Referral", title: "Get a referral first" },
+  { key: "apply", label: "Apply", title: "To apply" },
   { key: "applied", label: "Applied", title: "Applied, waiting" },
   { key: "talks", label: "Talks", title: "Interviews and offers" },
   { key: "closed", label: "Closed", title: "Skipped and not selected" },
@@ -18,6 +19,9 @@ const SKIP_REASONS = ["Pay too low", "Wrong location", "Too junior", "Too senior
 const OUT_REASONS = ["No reply", "Rejected after screening", "Rejected after interview", "Role closed or on hold", "I withdrew", "Other"];
 const SELF_APPLY = ["Easy Apply", "Naukri Apply", "iimjobs Apply"];
 const DAY = 86400000;
+const TRACKS = { core: { label: "Core", sub: "Transfer pricing, in-house and GCC" }, sting: { label: "Sting Energy", sub: "Experimental: travel, ESG, impact" } };
+const PATHS = { "travel-industry": "Travel industry", "work-travel": "Travel for work", remote: "Remote" };
+const REF_LABEL = { got: "Got referral", asked: "Asked, waiting", none: "Not required", nocontact: "No contact found" };
 
 const $ = (s, el = document) => el.querySelector(s);
 const ls = {
@@ -37,6 +41,7 @@ const S = {
   sha: null,
   stage: ls.get("dz.stage", "new"),
   newView: ls.get("dz.newView", "swipe"),
+  track: ls.get("dz.track", "core") === "sting" ? "sting" : "core",
   seen: new Set(ls.get("dz.seen." + USER, [])),
   loading: false, loadedAt: 0, pending: 0, open: null,
 };
@@ -50,11 +55,14 @@ function when(t) { return new Date(t).toLocaleString("en-IN", { day: "numeric", 
 function ago(v) { const t = ts(v); if (t === null) return ""; const d = Math.floor((Date.now() - t) / DAY); return d <= 0 ? "today" : d === 1 ? "yesterday" : `${d} days ago`; }
 function span(ms) { const h = Math.round(ms / 3600000); return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`; }
 const isoDate = (t) => new Date(t + 5.5 * 3600000).toISOString().slice(0, 10);
-const jobs = () => (S.doc && Array.isArray(S.doc.jobs) ? S.doc.jobs : []);
-const byId = (id) => jobs().find((j) => j.id === id);
+const allJobs = () => (S.doc && Array.isArray(S.doc.jobs) ? S.doc.jobs : []);
+const trackOf = (j) => (j.track === "sting" ? "sting" : "core");
+const jobs = () => allJobs().filter((j) => trackOf(j) === S.track);
+const byId = (id) => allJobs().find((j) => j.id === id);
 const scoreOf = (j) => (typeof j.score === "number" ? Math.round(j.score) : null);
 function stageOf(j) {
   switch (j.status) {
+    case "referral": return "referral";
     case "approved": case "applying": case "needs_you": return "apply";
     case "submitted": return "applied";
     case "interview": case "offer": return "talks";
@@ -62,15 +70,15 @@ function stageOf(j) {
     default: return "new";
   }
 }
-function applyBy(j) { const d = ts(j.decidedAt); return d === null ? null : d + DAY; }
+function applyBy(j) { const d = ts(j.applyFrom || j.decidedAt); return d === null ? null : d + DAY; }
 function isDue(j) { return j.status === "submitted" && j.followUpOn && j.followUpOn <= isoDate(Date.now()); }
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2600); }
 
 /* ---------- GitHub storage ---------- */
 function b64enc(str) { const bytes = new TextEncoder().encode(str); let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); }
 function b64dec(b64) { const bin = atob(b64.replace(/\s/g, "")); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return new TextDecoder().decode(bytes); }
-async function gh(method, body) {
-  const res = await fetch(`https://api.github.com/repos/${CFG.owner}/${CFG.repo}/contents/${ME.path}`, {
+async function gh(method, body, path = ME.path) {
+  const res = await fetch(`https://api.github.com/repos/${CFG.owner}/${CFG.repo}/contents/${path}`, {
     method, cache: "no-store",
     headers: { Authorization: `Bearer ${S.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -120,7 +128,7 @@ function saveJob(id, patch, msg) {
 }
 /* Keep the newest file from GitHub, then lay this phone's unsaved edits on top (newest updatedAt wins per job). */
 function mergeLocal(fresh) {
-  const mine = new Map(jobs().map((j) => [j.id, j]));
+  const mine = new Map(allJobs().map((j) => [j.id, j]));
   fresh.jobs = fresh.jobs.map((f) => { const m = mine.get(f.id); return m && (ts(m.updatedAt) || 0) > (ts(f.updatedAt) || 0) ? m : f; });
   S.doc = fresh;
 }
@@ -130,11 +138,18 @@ function act(a, id) {
   const j = byId(id); if (!j) return;
   const now = new Date().toISOString();
   switch (a) {
-    case "shortlist": saveJob(id, { status: "approved", decidedAt: now }, `shortlisted ${j.company}`); toast("Shortlisted. Apply within 24 hours."); break;
+    case "shortlist": saveJob(id, { status: "referral", decidedAt: now, referralStatus: "" }, `shortlisted ${j.company}`); toast("Shortlisted. Try for a referral, then apply."); break;
+    case "ref_got": case "ref_none": case "ref_nocontact": {
+      const k = a.slice(4);
+      saveJob(id, { status: "approved", referralStatus: k, applyFrom: now }, `referral: ${REF_LABEL[k]} at ${j.company}`);
+      toast(k === "got" ? "Referral secured. Apply within 24 hours." : "Moved to Apply. Clock starts now: 24 hours."); break;
+    }
+    case "ref_asked": saveJob(id, { referralStatus: "asked", referralAskedAt: now }, `asked for referral at ${j.company}`); toast("Asked. Give them 2–3 days."); break;
+    case "unrefer": saveJob(id, { status: "referral", applyFrom: "" }, `moved ${j.company} back to Referral`); break;
     case "later": saveJob(id, { status: "later" }, `parked ${j.company}`); toast("Parked for later."); break;
     case "skip": return reasonSheet(id, "skip");
     case "reason": return reasonSheet(id, "reason");
-    case "unshortlist": case "unskip": saveJob(id, { status: "review" }, `moved ${j.company} back to New`); break;
+    case "unshortlist": case "unskip": saveJob(id, { status: "review", referralStatus: "" }, `moved ${j.company} back to New`); break;
     case "applied": saveJob(id, { status: "submitted", appliedAt: now, followUpOn: isoDate(Date.now() + 7 * DAY) }, `applied to ${j.company}`); toast("Applied. Follow-up set for 7 days."); break;
     case "followed": saveJob(id, { followUpOn: isoDate(Date.now() + 7 * DAY), followUps: (j.followUps || 0) + 1 }, `followed up with ${j.company}`); toast("Next follow-up in 7 days."); break;
     case "interview": saveJob(id, { status: "interview" }, `interview with ${j.company}`); toast("Interview! Add the date in the job."); break;
@@ -157,7 +172,10 @@ function render() {
   const newCount = jobs().filter((j) => j.status === "review" && !S.seen.has(j.id)).length;
   const overdue = jobs().filter((j) => stageOf(j) === "apply" && applyBy(j) !== null && Date.now() > applyBy(j)).length;
   const due = jobs().filter(isDue).length;
-  const subs = { new: newCount ? `${newCount} unseen` : "", apply: overdue ? `${overdue} overdue` : "", applied: due ? `${due} follow up` : "" };
+  const asked = jobs().filter((j) => j.status === "referral" && j.referralStatus === "asked").length;
+  const otherNew = allJobs().filter((j) => trackOf(j) !== S.track && j.status === "review" && !S.seen.has(j.id)).length;
+  document.documentElement.classList.toggle("sting", S.track === "sting");
+  const subs = { new: newCount ? `${newCount} unseen` : "", referral: asked ? `${asked} waiting` : "", apply: overdue ? `${overdue} overdue` : "", applied: due ? `${due} follow up` : "" };
   const last = S.doc.lastScanAt ? `Last scan ${ago(S.doc.lastScanAt)}.` : "No scan yet.";
   const standalone = window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
   app.innerHTML = `
@@ -166,9 +184,14 @@ function render() {
         <p class="hello">${newCount ? `<strong>${newCount} new job${newCount > 1 ? "s" : ""}</strong> to look at. ` : ""}${esc(last)}</p></div>
       <div class="icons">
         <button class="icon ${S.loading || S.pending ? "spin" : ""}" data-do="refresh" aria-label="Refresh">⟳</button>
+        <button class="icon" data-do="me" aria-label="My profile and help">☺</button>
         <button class="icon" data-do="settings" aria-label="Settings">⚙</button>
       </div>
     </header>
+    <div class="tracks" role="tablist" aria-label="Dashboard">${Object.entries(TRACKS).map(([k, t]) => `
+      <button role="tab" class="track ${k}" aria-selected="${S.track === k}" data-track="${k}"><b>${k === "sting" ? "⚡ " : ""}${t.label}</b><small>${t.sub}</small></button>`).join("")}
+    </div>
+    ${otherNew ? `<p class="hint" style="margin-top:-6px">${otherNew} unseen in ${TRACKS[S.track === "core" ? "sting" : "core"].label}.</p>` : ""}
     ${!standalone && /iPhone|iPad/.test(navigator.userAgent) && !ls.get("dz.hideInstall", false) ? `<div class="box next"><p><strong>Install it:</strong> tap Share, then <strong>Add to Home Screen</strong>.</p><div class="actions" style="margin-top:8px"><button class="b quiet" data-do="hideInstall">Got it</button></div></div>` : ""}
     <nav class="strip" role="tablist">${STAGES.map((s) => `
       <button class="stage" role="tab" aria-selected="${S.stage === s.key}" data-stage="${s.key}">
@@ -184,6 +207,7 @@ function stageHtml() {
   let list = jobs().filter((j) => stageOf(j) === st.key);
   const sorters = {
     new: (a, b) => (a.status === "review" ? 0 : 1) - (b.status === "review" ? 0 : 1) || (scoreOf(b) ?? -1) - (scoreOf(a) ?? -1),
+    referral: (a, b) => (ts(a.decidedAt) || 0) - (ts(b.decidedAt) || 0),
     apply: (a, b) => (applyBy(a) ?? 9e15) - (applyBy(b) ?? 9e15),
     applied: (a, b) => (a.followUpOn || "9") .localeCompare(b.followUpOn || "9"),
     talks: (a, b) => (a.status === "offer" ? 0 : 1) - (b.status === "offer" ? 0 : 1),
@@ -201,7 +225,8 @@ function stageHtml() {
 function emptyHtml(k) {
   const m = {
     new: ["All caught up", "New jobs land after the Wednesday and Saturday scans."],
-    apply: ["Nothing to apply for", "Shortlist a job from New and it shows up here."],
+    referral: ["No referrals to chase", "Shortlist a job from New and it lands here first."],
+    apply: ["Nothing to apply for", "Sort out the referral step and the job moves here."],
     applied: ["No applications out", "Mark a job applied and it waits here for a reply."],
     talks: ["No interviews yet", "They'll come. Keep applying."],
     closed: ["Nothing closed", "Skipped jobs and rejections go here."],
@@ -212,8 +237,12 @@ function emptyHtml(k) {
 function rowMeta(j) {
   const out = [];
   if (j.sample) out.push(`<span class="pill">Sample</span>`);
+  if (j.lane === "backup") out.push(`<span class="pill">Backup</span>`);
+  if (j.visa) out.push(`<span class="pill">Visa</span>`);
   if (j.location) out.push(esc(j.location));
+  (Array.isArray(j.pathways) ? j.pathways : []).forEach((x) => PATHS[x] && out.push(`<span class="tag">${esc(PATHS[x])}</span>`));
   switch (j.status) {
+    case "referral": out.push(j.referralStatus === "asked" ? `<span class="due">Asked ${esc(ago(j.referralAskedAt))}</span>` : `<span class="due">Find a referrer</span>`); break;
     case "review": out.push(S.seen.has(j.id) ? "" : `<span class="due">New</span>`); if (j.source) out.push(esc(j.source)); break;
     case "later": out.push("Parked"); break;
     case "internal": out.push(`<span class="bad">Your employer</span>`); break;
@@ -282,6 +311,10 @@ function nextStep(j) {
   const self = SELF_APPLY.includes(j.method);
   const dl = (tone, text) => { const a = applyBy(j); if (a === null) return [tone, `Shortlisted. ${text}`]; if (Date.now() > a) return ["bad", `Overdue by ${span(Date.now() - a)}. ${text} If it has closed, skip it.`]; return [tone, `Apply by ${when(a)}. ${text}`]; };
   switch (j.status) {
+    case "referral": {
+      if (j.referralStatus === "asked") { const d = Math.floor((Date.now() - (ts(j.referralAskedAt) || Date.now())) / DAY); return [d >= 3 ? "signal" : "", d >= 3 ? `Asked ${d} days ago and still nothing. Apply anyway: mark "No contact found" or "Not required".` : "Referral asked. When they reply, tap Got referral. No reply in 2–3 days? Apply anyway."]; }
+      return ["", "Before applying, try for a referral: message one of the people below. Then pick what happened."];
+    }
     case "review": return ["", `Found${j.source ? ` on ${j.source}` : ""} ${ago(j.addedAt)}${j.postedAt ? `, posted ${ago(j.postedAt)}` : ""}. Shortlist it or skip it.`];
     case "later": return ["", "Parked. Shortlist it when you're ready, or skip it."];
     case "internal": return ["bad", "This role is at your current employer. Apply through the internal portal."];
@@ -301,9 +334,10 @@ function actionsFor(j) {
   const open = safeUrl(j.link) ? `<a class="btn" href="${esc(j.link)}" target="_blank" rel="noopener">Open job</a>` : "";
   const m = {
     review: [b("shortlist", "Shortlist", "primary"), b("later", "Later"), b("skip", "Skip", "danger"), open],
+    referral: [b("ref_got", "Got referral", "primary"), j.referralStatus === "asked" ? "" : b("ref_asked", "Asked, waiting"), b("ref_none", "Not required"), b("ref_nocontact", "No contact found"), open, b("unshortlist", "Back to New", "quiet")],
     later: [b("shortlist", "Shortlist", "primary"), b("skip", "Skip", "danger"), open],
     internal: [open, b("skip", "Skip")],
-    approved: [b("applied", "Mark applied", "primary"), open, b("skip", "Skip"), b("unshortlist", "Back to New", "quiet")],
+    approved: [b("applied", "Mark applied", "primary"), open, b("skip", "Skip"), b("unrefer", "Back to Referral", "quiet")],
     submitted: [b("interview", "Got an interview", "primary"), b("followed", "Followed up"), b("rejected", "Not selected"), open],
     interview: [b("offer", "Got an offer", "primary"), b("rejected", "Not selected"), open],
     offer: [open, b("backtalks", "Back to interviewing", "quiet")],
@@ -322,7 +356,17 @@ function openJob(id) {
   const kit = (j.resume || answers.length) ? `<details class="box" ${st === "apply" ? "open" : ""}><summary><b>Application kit</b></summary>
       ${j.resume ? `<div class="kit-row"><span class="kq">Resume</span><span class="ka">${esc(j.resume)}</span>${safeUrl(j.resumeUrl) ? `<a class="b btn" href="${esc(j.resumeUrl)}" target="_blank" rel="noopener">Open</a>` : ""}</div>` : ""}
       ${answers.map((a, i) => `<div class="kit-row"><span class="kq">${esc(a.q)}</span><span class="ka" id="ans-${i}">${esc(a.a)}</span><button class="b" data-copy="ans-${i}">Copy</button></div>`).join("")}</details>` : "";
-  const facts = [["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Source", j.source], ["Apply via", j.method],
+  const ref = j.referral && typeof j.referral === "object" ? j.referral : {};
+  const people = (Array.isArray(ref.people) ? ref.people : []).filter((x) => x && x.name).slice(0, 2);
+  const words = trackOf(j) === "core" ? "transfer pricing" : "";
+  const search = safeUrl(ref.search) ? ref.search : `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${String(j.company || "").replace(/\(.*\)/, "").trim()} ${words}`.trim())}&network=%5B%22S%22%5D`;
+  const refBox = ["new", "referral", "apply"].includes(st) && j.company ? `<div class="box ref"><h4>Ask for a referral</h4>
+      ${people.length ? `<ul class="people">${people.map((x) => `<li>${safeUrl(x.url) ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}<small>${esc(x.title || "")}</small></li>`).join("")}</ul>` : ""}
+      <a class="btn" href="${esc(search)}" target="_blank" rel="noopener">Find people at ${esc(String(j.company).replace(/\(.*\)/, "").trim())} on LinkedIn</a>
+      <p class="hint" style="text-align:left;margin-top:8px">Your 2nd-degree connections show first. A short, polite note works better than "hi, refer me pls".</p>
+      ${j.referralStatus ? `<p style="margin-top:8px"><b>Status:</b> ${esc(REF_LABEL[j.referralStatus] || j.referralStatus)}</p>` : ""}</div>` : "";
+  const facts = [["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Dashboard", TRACKS[trackOf(j)].label + (j.lane === "backup" ? " · Backup lane" : "")], ["Work mode", j.workMode], ["Work travel", j.travelPct], ["Pay", j.salary], ["Visa", j.visa],
+    ["Referral", j.referralStatus ? REF_LABEL[j.referralStatus] : ""], ["Source", j.source], ["Apply via", j.method],
     ["Posted", j.postedAt ? `${day(j.postedAt)} (${ago(j.postedAt)})` : j.postedText], ["Found", j.addedAt ? `${day(j.addedAt)} (${ago(j.addedAt)})` : ""]].filter((f) => f[1]);
   sheet(`
     <div class="ptop"><div><h2>${esc(j.role || "Untitled role")}</h2><p>${esc(j.company)}${j.location ? ` · ${esc(j.location)}` : ""}</p></div>
@@ -330,8 +374,10 @@ function openJob(id) {
     ${j.sample ? `<p><span class="pill">Sample job for testing</span></p>` : ""}
     <div class="box next ${tone}"><p>${esc(step)}</p></div>
     ${actionsFor(j)}
+    ${st === "referral" ? refBox : ""}
     ${j.why || j.gaps ? `<div class="box"><h4>Why it fits</h4>${j.why ? `<p>${esc(j.why)}</p>` : ""}${j.gaps ? `<p style="margin-top:8px;color:var(--muted)">Gaps: ${esc(j.gaps)}</p>` : ""}</div>` : ""}
     <div class="box"><dl class="facts">${facts.map((f) => `<dt>${f[0]}</dt><dd>${esc(f[1])}</dd>`).join("")}</dl></div>
+    ${st !== "referral" ? refBox : ""}
     ${kit}
     ${st === "talks" ? `<div class="box"><label class="f" for="iv">Interview date and time</label><input id="iv" type="datetime-local" value="${esc(j.interviewAt ? j.interviewAt.slice(0, 16) : "")}"><div class="actions" style="margin-top:8px"><button class="b" data-do="saveiv" data-id="${esc(j.id)}">Save date</button></div></div>` : ""}
     <div class="box"><label class="f" for="mynote">My notes</label><textarea id="mynote" placeholder="Referrer, recruiter name, anything to remember">${esc(j.myNote || "")}</textarea>
@@ -360,6 +406,42 @@ function reasonSheet(id, mode) {
     if (e.target.closest("[data-reason-other]")) pick("Other", $("#other").value.trim());
   };
 }
+/* ---------- profile / help ---------- */
+const HELP = [
+  ["The idea", "Twice a week a scan hunts jobs for you, scores them out of 100 and drops the decent ones (60+) here. You decide. Nobody applies on your behalf, ever."],
+  ["Two dashboards", "Core is the sensible-adult search: transfer pricing, in-house and GCC, ₹17 LPA and up. Sting Energy ⚡ is the experimental one: travel, ESG, CSR, impact, hospitality. No pay floor, junior titles allowed, chaos encouraged. Switch at the top; each keeps its own pipeline."],
+  ["New", "Swipe right to shortlist, left to skip (pick a reason, it teaches the scan), or tap Later. Scores: 80+ strong fit, 70–79 good, 60–69 stretch."],
+  ["Referral", "Every shortlisted job stops here first. Tap the LinkedIn link, message one of the people suggested, then pick: Got referral, Asked (waiting), Not required, or No contact found. Anything but 'Asked' moves it to Apply."],
+  ["Apply", "You have 24 hours from leaving Referral. Open the job, copy answers from the Application kit, apply, then tap Mark applied."],
+  ["Applied", "A follow-up nudge shows up after 7 days. Tap Followed up after you check in, or Not selected if it's a no."],
+  ["Talks", "Interviews and offers. Add the interview date so future-you remembers. Offers get their own celebration later."],
+  ["Labels", "Backup = Big 4 or consulting (allowed, not preferred). Visa = abroad, needs sponsorship. Tags show the travel angle: travel industry, travel for work, or remote."],
+  ["Privacy", "Your list lives in a private store only you and Ganesh can open. Your pay and notice never show on any leaderboard."],
+];
+async function meSheet() {
+  sheet(`<div class="ptop"><div><h2>${esc(ME.name)}</h2><p>${esc(ME.nick || "")} · Day Zero ${VERSION}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
+    <div class="box"><h4>My resume</h4><div id="resbox"><p class="hint" style="text-align:left">Loading…</p></div></div>
+    <details class="box" open><summary><b>How Day Zero works</b></summary>${HELP.map(([h, t]) => `<p style="margin-top:10px"><b>${esc(h)}.</b> ${esc(t)}</p>`).join("")}</details>
+    <div class="box"><h4>My search settings</h4><dl class="facts" id="setbox"><dt>…</dt><dd></dd></dl><p class="hint" style="text-align:left;margin-top:8px">Want something changed? Tell Ganesh. He'll pretend it was his idea.</p></div>`);
+  try {
+    const res = await gh("GET", null, ME.profile); if (!res.ok) throw 0;
+    const prof = JSON.parse(b64dec((await res.json()).content));
+    const r = prof.resume || {};
+    $("#resbox").innerHTML = `<p><b>${esc(r.name || "Resume")}</b></p><p class="hint" style="text-align:left">${esc(r.version || "")}. ${esc(r.note || "")}</p>
+      <div class="actions" style="margin-top:8px"><button class="b primary" data-do="resume" data-path="${esc(r.file || "")}" data-name="${esc(r.name || "resume.pdf")}">Open resume</button></div>`;
+    $("#setbox").innerHTML = (prof.settings || []).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  } catch { const b = $("#resbox"); if (b) b.innerHTML = `<p class="hint" style="text-align:left">Couldn't load. Check your internet.</p>`; }
+}
+async function openResume(path, name) {
+  const w = window.open("", "_blank");
+  try {
+    const res = await fetch(`https://api.github.com/repos/${CFG.owner}/${CFG.repo}/contents/${path}`, { cache: "no-store", headers: { Authorization: `Bearer ${S.token}`, Accept: "application/vnd.github.raw" } });
+    if (!res.ok) throw 0;
+    const url = URL.createObjectURL(new File([await res.blob()], name, { type: "application/pdf" }));
+    if (w) w.location = url; else location.href = url;
+  } catch { if (w) w.close(); toast("Couldn't open the resume."); }
+}
+
 function settingsSheet() {
   sheet(`<div class="ptop"><div><h2>Settings</h2><p>Signed in as ${esc(ME.name)}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
     <div class="box"><dl class="facts"><dt>Jobs</dt><dd>${jobs().length}</dd><dt>Last scan</dt><dd>${S.doc && S.doc.lastScanAt ? esc(when(ts(S.doc.lastScanAt))) : "None yet"}</dd><dt>Synced</dt><dd>${S.loadedAt ? esc(when(S.loadedAt)) : "Not this session"}</dd><dt>Version</dt><dd>${VERSION}</dd></dl></div>
@@ -380,6 +462,7 @@ function onSheetClick(e) {
     case "close": return closeSheet();
     case "savenote": saveJob(t.dataset.id, { myNote: $("#mynote").value.trim() }, "note"); toast("Note saved."); return;
     case "saveiv": { const v = $("#iv").value; saveJob(t.dataset.id, { interviewAt: v ? new Date(v).toISOString() : "" }, "interview date"); toast("Date saved."); return openJob(t.dataset.id); }
+    case "resume": return openResume(t.dataset.path, t.dataset.name);
     case "forget": ls.del("dz.token"); ls.del("dz.cache." + USER); S.token = ""; S.doc = null; return closeSheet();
   }
 }
@@ -406,13 +489,15 @@ function bindSetup() {
 /* ---------- events ---------- */
 document.addEventListener("click", (e) => {
   if (e.target.closest("#sheet")) return;
-  const t = e.target.closest("[data-stage],[data-view],[data-open],[data-act],[data-do]"); if (!t) return;
+  const t = e.target.closest("[data-stage],[data-track],[data-view],[data-open],[data-act],[data-do]"); if (!t) return;
   if (t.dataset.stage) { S.stage = t.dataset.stage; ls.set("dz.stage", S.stage); return render(); }
+  if (t.dataset.track) { S.track = t.dataset.track; ls.set("dz.track", S.track); S.stage = "new"; ls.set("dz.stage", "new"); return render(); }
   if (t.dataset.view) { S.newView = t.dataset.view; ls.set("dz.newView", S.newView); return render(); }
   if (t.dataset.open) return openJob(t.dataset.open);
   if (t.dataset.act) return act(t.dataset.act, t.dataset.id);
   if (t.dataset.do === "refresh") return load(false);
   if (t.dataset.do === "settings") return settingsSheet();
+  if (t.dataset.do === "me") return meSheet();
   if (t.dataset.do === "hideInstall") { ls.set("dz.hideInstall", true); return render(); }
 });
 const _render = render;
