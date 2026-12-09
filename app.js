@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.3.1";
+const VERSION = "1.4.0";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -283,6 +283,7 @@ function rowMeta(j) {
   const out = [];
   if (j.sample) out.push(`<span class="pill">Sample</span>`);
   if (j.lane === "backup") out.push(`<span class="pill">Backup</span>`);
+  if (j.learn) out.push(`<span class="tag">Learn on the job</span>`);
   if (j.visa) out.push(`<span class="pill">Visa</span>`);
   if (j.location) out.push(esc(j.location));
   (Array.isArray(j.pathways) ? j.pathways : []).forEach((x) => PATHS[x] && out.push(`<span class="tag">${esc(PATHS[x])}</span>`));
@@ -460,7 +461,7 @@ const HELP = [
   ["Apply", "You have 24 hours from leaving Referral. Open the job, copy answers from the Application kit, apply, then tap Mark applied."],
   ["Applied", "A follow-up nudge shows up after 7 days. Tap Followed up after you check in, or Not selected if it's a no."],
   ["Talks", "Interviews and offers. Add the interview date so future-you remembers. Offers get their own celebration later."],
-  ["Labels", "Backup = Big 4 or consulting (allowed, not preferred). Visa = abroad, needs sponsorship. Tags show the travel angle: travel industry, travel for work, or remote."],
+  ["Labels", "Learn on the job = a CA role next to transfer pricing that you can grow into while working; the job says what you'd pick up. Backup = Big 4 or consulting (allowed, not preferred). Visa = abroad, needs sponsorship. Tags show the travel angle: travel industry, travel for work, or remote."],
   ["Privacy", "Your list lives in a private store only you and Ganesh can open. Your pay and notice never show on any leaderboard."],
 ];
 async function meSheet() {
