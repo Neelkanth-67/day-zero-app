@@ -163,3 +163,6 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px;
 .confetti { position: fixed; inset: 0; pointer-events: none; z-index: 30; overflow: hidden; }
 .confetti i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: fall 1.8s ease-in forwards; }
 @keyframes fall { to { transform: translate(var(--x), 105vh) rotate(540deg); opacity: .9; } }
+.num.leap { font: 800 14px/1.1 var(--display); padding-top: 6px; }
+.num.leap.easy { color: var(--good); } .num.leap.stretch { color: var(--signal); } .num.leap.wild { color: var(--bad); }
+.card .score.leapbig { font-size: 30px; flex-direction: column; align-items: flex-start; gap: 2px; }

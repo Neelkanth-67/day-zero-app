@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -20,7 +20,11 @@ const OUT_REASONS = ["No reply", "Rejected after screening", "Rejected after int
 const SELF_APPLY = ["Easy Apply", "Naukri Apply", "iimjobs Apply"];
 const DAY = 86400000;
 const TRACKS = { core: { label: "Core", sub: "Transfer pricing, in-house and GCC" }, sting: { label: "Sting Energy", sub: "Experimental: travel, ESG, impact" } };
-const PATHS = { "travel-industry": "Travel industry", "work-travel": "Travel for work", remote: "Remote" };
+const PATHS = { "travel-industry": "Travel industry", "work-travel": "Travel for work", remote: "Remote", impact: "Impact" };
+/* Sting Energy shows the size of the leap instead of a score. */
+const LEAP = { easy: ["Easy", "Easy switch", "Uses your CA skills directly"], stretch: ["Stretch", "Stretch", "Some new skills; your background carries you"], wild: ["Wild", "Wild card", "Pure passion pick"] };
+const leapOf = (j) => (LEAP[j.leap] ? j.leap : (scoreOf(j) ?? 0) >= 70 ? "easy" : "stretch");
+const isSting = (j) => trackOf(j) === "sting";
 const REF_LABEL = { got: "Got referral", asked: "Asked, waiting", none: "Not required", nocontact: "No contact found" };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -259,6 +263,7 @@ function stageHtml() {
     closed: (a, b) => (ts(b.updatedAt) || 0) - (ts(a.updatedAt) || 0),
   };
   list.sort(sorters[st.key]);
+  if (S.track === "sting" && (st.key === "new" || st.key === "referral")) list.sort((a, b) => (a.status === "review" ? 0 : 1) - (b.status === "review" ? 0 : 1) || (ts(b.addedAt) || 0) - (ts(a.addedAt) || 0));
   const toggle = st.key === "new" ? `<div class="seg"><button data-view="swipe" aria-pressed="${S.newView === "swipe"}">Swipe</button><button data-view="list" aria-pressed="${S.newView === "list"}">List</button></div>` : "";
   let body;
   if (st.key === "new" && S.newView === "swipe") body = deckHtml(list.filter((j) => j.status === "review"), list.length);
@@ -308,7 +313,8 @@ function rowMeta(j) {
 }
 function rowHtml(j) {
   const n = scoreOf(j);
-  return `<button class="row" data-open="${esc(j.id)}"><span class="num ${n !== null && n >= 75 ? "top" : ""}">${n ?? "–"}<small>score</small></span>
+  const left = isSting(j) ? `<span class="num leap ${leapOf(j)}">${LEAP[leapOf(j)][0]}<small>leap</small></span>` : `<span class="num ${n !== null && n >= 75 ? "top" : ""}">${n ?? "–"}<small>score</small></span>`;
+  return `<button class="row" data-open="${esc(j.id)}">${left}
     <span><span class="t">${esc(j.role || "Untitled role")}</span><span class="c">${esc(j.company)}</span><span class="m">${rowMeta(j)}</span></span></button>`;
 }
 
@@ -317,7 +323,7 @@ function deckHtml(list, totalNew) {
   if (!list.length) return emptyHtml("new") + (totalNew ? `<p class="hint">You have ${totalNew} parked job${totalNew > 1 ? "s" : ""} in the List view.</p>` : "");
   const card = (j, back) => `<div class="card ${back ? "back" : ""}" ${back ? "" : `id="top" data-id="${esc(j.id)}"`}>
       <span class="stamp yes">YES PLS</span><span class="stamp no">NOPE</span>
-      <div class="score">${scoreOf(j) ?? "–"}<small>/100 · ${esc(j.fit || "")}</small></div>
+      ${isSting(j) ? `<div class="score leapbig">${LEAP[leapOf(j)][1]}<small>${LEAP[leapOf(j)][2]}</small></div>` : `<div class="score">${scoreOf(j) ?? "–"}<small>/100 · ${esc(j.fit || "")}</small></div>`}
       <h3>${esc(j.role || "Untitled role")}</h3>
       <div class="c">${esc(j.company)}${j.location ? ` · ${esc(j.location)}` : ""}${j.sample ? ` <span class="pill">Sample</span>` : ""}</div>
       ${j.why ? `<div class="why">${esc(j.why)}</div>` : ""}
@@ -411,7 +417,7 @@ function openJob(id) {
       <a class="btn" href="${esc(search)}" target="_blank" rel="noopener">Find people at ${esc(String(j.company).replace(/\(.*\)/, "").trim())} on LinkedIn</a>
       <p class="hint" style="text-align:left;margin-top:8px">Your 2nd-degree connections show first. A short, polite note works better than "hi, refer me pls".</p>
       ${j.referralStatus ? `<p style="margin-top:8px"><b>Status:</b> ${esc(REF_LABEL[j.referralStatus] || j.referralStatus)}</p>` : ""}</div>` : "";
-  const facts = [["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Dashboard", tracksOf(j).map((t) => TRACKS[t].label).join(" + ") + (j.lane === "backup" ? " · Backup lane" : "")], ["Work mode", j.workMode], ["Work travel", j.travelPct], ["Pay", j.salary], ["Visa", j.visa],
+  const facts = [isSting(j) ? ["Leap", `${LEAP[leapOf(j)][1]}: ${LEAP[leapOf(j)][2]}`] : ["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Dashboard", tracksOf(j).map((t) => TRACKS[t].label).join(" + ") + (j.lane === "backup" ? " · Backup lane" : "")], ["Work mode", j.workMode], ["Work travel", j.travelPct], ["Pay", j.salary], ["Visa", j.visa],
     ["Referral", j.referralStatus ? REF_LABEL[j.referralStatus] : ""], ["Source", j.source], ["Apply via", j.method],
     ["Posted", j.postedAt ? `${day(j.postedAt)} (${ago(j.postedAt)})` : j.postedText], ["Found", j.addedAt ? `${day(j.addedAt)} (${ago(j.addedAt)})` : ""]].filter((f) => f[1]);
   sheet(`
@@ -461,6 +467,7 @@ const HELP = [
   ["Apply", "You have 24 hours from leaving Referral. Open the job, copy answers from the Application kit, apply, then tap Mark applied."],
   ["Applied", "A follow-up nudge shows up after 7 days. Tap Followed up after you check in, or Not selected if it's a no."],
   ["Talks", "Interviews and offers. Add the interview date so future-you remembers. Offers get their own celebration later."],
+  ["Sting Energy", "No scores here on purpose. Each job shows the size of the leap instead: Easy switch (uses your CA skills), Stretch (some new skills), or Wild card (pure passion pick). Newest jobs come first."],
   ["Labels", "Learn on the job = a CA role next to transfer pricing that you can grow into while working; the job says what you'd pick up. Backup = Big 4 or consulting (allowed, not preferred). Visa = abroad, needs sponsorship. Tags show the travel angle: travel industry, travel for work, or remote."],
   ["Privacy", "Your list lives in a private store only you and Ganesh can open. Your pay and notice never show on any leaderboard."],
 ];
