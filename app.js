@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.5.0";
+const VERSION = "1.5.1";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -289,6 +289,7 @@ function rowMeta(j) {
   if (j.sample) out.push(`<span class="pill">Sample</span>`);
   if (j.lane === "backup") out.push(`<span class="pill">Backup</span>`);
   if (j.learn) out.push(`<span class="tag">Learn on the job</span>`);
+  if (j.lane === "volunteer") out.push(`<span class="pill">Volunteer</span>`);
   if (j.visa) out.push(`<span class="pill">Visa</span>`);
   if (j.location) out.push(esc(j.location));
   (Array.isArray(j.pathways) ? j.pathways : []).forEach((x) => PATHS[x] && out.push(`<span class="tag">${esc(PATHS[x])}</span>`));
