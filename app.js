@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -29,6 +29,37 @@ const ls = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
   del(k) { try { localStorage.removeItem(k); } catch {} },
 };
+
+/* ---------- fun ---------- */
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const GREET = ["Hi {n}", "Morning, {n}", "Back again, {n}?", "Oh look, it's {n}", "Hey {n}"];
+const T = {
+  shortlist: ["Shortlisted. Now go charm a referrer.", "Into Referral it goes. Someone at this company owes you a favour, find them.", "Shortlisted. Big move. Bigger if you actually apply."],
+  later: ["Parked. It'll be here, judging you quietly.", "Later it is. Later is not a strategy, but fine."],
+  skip: ["Skipped. Their loss, probably.", "Next. You have standards."],
+  applied: ["Applied! Recruiters, brace yourselves.", "Sent. Inbox, do your thing.", "Application out. Look at you, being employable."],
+  refgot: ["Referral secured. Insider status unlocked. Apply within 24 hours.", "You got a referral. Networking, who knew. 24 hours to apply."],
+  refmove: ["Moved to Apply. Clock's ticking: 24 hours.", "No referral, no problem. 24 hours to apply."],
+  asked: ["Asked. Now wait 2–3 days and pretend you're not checking.", "Asked. Patience, grasshopper. 2–3 days."],
+  interview: ["Interview! Iron the good blazer.", "They want to talk to you. Of course they do."],
+  offer: ["An OFFER. Ganesh is going to be so annoyed.", "Offer received. Victory lap permitted."],
+  followed: ["Followed up. Polite persistence: 1, silence: 0.", "Nudge sent. Next one in 7 days."],
+};
+const say = (k) => pick(T[k]);
+function streakOf(list) {
+  const days = new Set(list.filter((j) => j.appliedAt).map((j) => isoDate(ts(j.appliedAt))));
+  let n = 0, t = Date.now();
+  if (!days.has(isoDate(t))) t -= DAY;
+  while (days.has(isoDate(t))) { n++; t -= DAY; }
+  return n;
+}
+function confetti() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const box = document.createElement("div"); box.className = "confetti"; box.setAttribute("aria-hidden", "true");
+  const cols = ["#4361ee", "#c6ff1a", "#ff4d8d", "#ffcc33", "#4dffa6"];
+  for (let i = 0; i < 40; i++) { const e = document.createElement("i"); e.style.left = Math.random() * 100 + "vw"; e.style.background = cols[i % cols.length]; e.style.animationDelay = Math.random() * 0.3 + "s"; e.style.setProperty("--x", (Math.random() * 120 - 60) + "px"); box.appendChild(e); }
+  document.body.appendChild(box); setTimeout(() => box.remove(), 2200);
+}
 
 /* ---------- state ---------- */
 const urlUser = new URLSearchParams(location.search).get("u");
@@ -138,22 +169,22 @@ function act(a, id) {
   const j = byId(id); if (!j) return;
   const now = new Date().toISOString();
   switch (a) {
-    case "shortlist": saveJob(id, { status: "referral", decidedAt: now, referralStatus: "" }, `shortlisted ${j.company}`); toast("Shortlisted. Try for a referral, then apply."); break;
+    case "shortlist": saveJob(id, { status: "referral", decidedAt: now, referralStatus: "" }, `shortlisted ${j.company}`); toast(say("shortlist")); break;
     case "ref_got": case "ref_none": case "ref_nocontact": {
       const k = a.slice(4);
       saveJob(id, { status: "approved", referralStatus: k, applyFrom: now }, `referral: ${REF_LABEL[k]} at ${j.company}`);
-      toast(k === "got" ? "Referral secured. Apply within 24 hours." : "Moved to Apply. Clock starts now: 24 hours."); break;
+      toast(say(k === "got" ? "refgot" : "refmove")); break;
     }
-    case "ref_asked": saveJob(id, { referralStatus: "asked", referralAskedAt: now }, `asked for referral at ${j.company}`); toast("Asked. Give them 2–3 days."); break;
+    case "ref_asked": saveJob(id, { referralStatus: "asked", referralAskedAt: now }, `asked for referral at ${j.company}`); toast(say("asked")); break;
     case "unrefer": saveJob(id, { status: "referral", applyFrom: "" }, `moved ${j.company} back to Referral`); break;
-    case "later": saveJob(id, { status: "later" }, `parked ${j.company}`); toast("Parked for later."); break;
+    case "later": saveJob(id, { status: "later" }, `parked ${j.company}`); toast(say("later")); break;
     case "skip": return reasonSheet(id, "skip");
     case "reason": return reasonSheet(id, "reason");
     case "unshortlist": case "unskip": saveJob(id, { status: "review", referralStatus: "" }, `moved ${j.company} back to New`); break;
-    case "applied": saveJob(id, { status: "submitted", appliedAt: now, followUpOn: isoDate(Date.now() + 7 * DAY) }, `applied to ${j.company}`); toast("Applied. Follow-up set for 7 days."); break;
-    case "followed": saveJob(id, { followUpOn: isoDate(Date.now() + 7 * DAY), followUps: (j.followUps || 0) + 1 }, `followed up with ${j.company}`); toast("Next follow-up in 7 days."); break;
-    case "interview": saveJob(id, { status: "interview" }, `interview with ${j.company}`); toast("Interview! Add the date in the job."); break;
-    case "offer": saveJob(id, { status: "offer", offerAt: now }, `offer from ${j.company}`); toast("Offer. Huge."); break;
+    case "applied": saveJob(id, { status: "submitted", appliedAt: now, followUpOn: isoDate(Date.now() + 7 * DAY) }, `applied to ${j.company}`); toast(say("applied")); confetti(); break;
+    case "followed": saveJob(id, { followUpOn: isoDate(Date.now() + 7 * DAY), followUps: (j.followUps || 0) + 1 }, `followed up with ${j.company}`); toast(say("followed")); break;
+    case "interview": saveJob(id, { status: "interview" }, `interview with ${j.company}`); toast(say("interview")); break;
+    case "offer": saveJob(id, { status: "offer", offerAt: now }, `offer from ${j.company}`); toast(say("offer")); confetti(); break;
     case "backtalks": saveJob(id, { status: "interview" }, `moved ${j.company} back to interviewing`); break;
     case "rejected": return reasonSheet(id, "out");
     case "outreason": return reasonSheet(id, "outreason");
@@ -180,7 +211,7 @@ function render() {
   const standalone = window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
   app.innerHTML = `
     <header class="head">
-      <div><h1>Hi ${esc(ME.name)}</h1>
+      <div><h1>${esc((S.greet ||= pick(GREET)).replace("{n}", ME.name))}</h1>
         <p class="hello">${newCount ? `<strong>${newCount} new job${newCount > 1 ? "s" : ""}</strong> to look at. ` : ""}${esc(last)}</p></div>
       <div class="icons">
         <button class="icon ${S.loading || S.pending ? "spin" : ""}" data-do="refresh" aria-label="Refresh">⟳</button>
@@ -198,8 +229,20 @@ function render() {
         <span class="label">${s.label}</span><span class="count">${counts[s.key]}</span>
         <span class="sub ${s.key === "apply" ? "bad" : ""}">${esc(subs[s.key] || "")}</span></button>`).join("")}
     </nav>
+    ${S.stage === "new" ? scanCardHtml() : ""}
     ${stageHtml()}
     <p class="foot">Day Zero ${VERSION}${S.pending ? " · saving…" : ""}</p>`;
+}
+
+function scanCardHtml() {
+  const d = S.doc || {}; const mine = allJobs();
+  const wk = mine.filter((j) => j.appliedAt && Date.now() - ts(j.appliedAt) < 7 * DAY).length;
+  const st = streakOf(mine);
+  const bits = [];
+  if (d.scanNote) bits.push(`<p class="sn">${esc(d.scanNote)}</p>`);
+  if (d.funFact) bits.push(`<p class="ff"><b>Fun fact:</b> ${esc(d.funFact)}</p>`);
+  const stats = `<div class="stats"><span><b>${wk}</b> applied this week</span><span>${st ? `<b>${st}</b>-day streak${st >= 3 ? " 🔥" : ""}` : `<b>0</b> streak (rookie numbers)`}</span></div>`;
+  return `<div class="box scan">${bits.join("") || `<p class="sn">${esc(pick(["The scan's fun line shows up here after the next run.", "No scan gossip yet. Check back after Wednesday."]))}</p>`}${stats}</div>`;
 }
 
 function stageHtml() {
@@ -224,12 +267,12 @@ function stageHtml() {
 
 function emptyHtml(k) {
   const m = {
-    new: ["All caught up", "New jobs land after the Wednesday and Saturday scans."],
-    referral: ["No referrals to chase", "Shortlist a job from New and it lands here first."],
-    apply: ["Nothing to apply for", "Sort out the referral step and the job moves here."],
-    applied: ["No applications out", "Mark a job applied and it waits here for a reply."],
-    talks: ["No interviews yet", "They'll come. Keep applying."],
-    closed: ["Nothing closed", "Skipped jobs and rejections go here."],
+    new: ["Inbox zero, job edition", "Nothing new. The scan hunts again Wednesday (and Saturday when it's on). Go touch grass."],
+    referral: ["No referrals to chase", "Shortlist something from New first. The networking can wait. Briefly."],
+    apply: ["Nothing to apply for", "Suspiciously clean. Sort a referral and jobs land here."],
+    applied: ["Zero applications out", "Recruiters can't ghost you if you never apply. Clever, but no."],
+    talks: ["No interviews yet", "They'll come. Probably right when you finally relax."],
+    closed: ["Nothing closed", "No skips, no rejections. Either very picky or very new here."],
   }[k];
   return `<div class="empty"><b>${m[0]}</b>${m[1]}</div>`;
 }
@@ -270,7 +313,7 @@ function rowHtml(j) {
 function deckHtml(list, totalNew) {
   if (!list.length) return emptyHtml("new") + (totalNew ? `<p class="hint">You have ${totalNew} parked job${totalNew > 1 ? "s" : ""} in the List view.</p>` : "");
   const card = (j, back) => `<div class="card ${back ? "back" : ""}" ${back ? "" : `id="top" data-id="${esc(j.id)}"`}>
-      <span class="stamp yes">SHORTLIST</span><span class="stamp no">SKIP</span>
+      <span class="stamp yes">YES PLS</span><span class="stamp no">NOPE</span>
       <div class="score">${scoreOf(j) ?? "–"}<small>/100 · ${esc(j.fit || "")}</small></div>
       <h3>${esc(j.role || "Untitled role")}</h3>
       <div class="c">${esc(j.company)}${j.location ? ` · ${esc(j.location)}` : ""}${j.sample ? ` <span class="pill">Sample</span>` : ""}</div>
@@ -281,7 +324,7 @@ function deckHtml(list, totalNew) {
     <div class="deckbtns"><button class="b danger" data-act="skip" data-id="${esc(list[0].id)}">Skip</button>
       <button class="b" data-act="later" data-id="${esc(list[0].id)}">Later</button>
       <button class="b primary" data-act="shortlist" data-id="${esc(list[0].id)}">Shortlist</button></div>
-    <p class="hint">${list.length} to go. Swipe right to shortlist, left to skip.</p>`;
+    <p class="hint">${list.length} to go. Right = yes pls. Left = nope.</p>`;
 }
 function bindDeck() {
   const card = $("#top"); if (!card) return;

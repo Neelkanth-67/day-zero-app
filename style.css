@@ -158,3 +158,8 @@ label.f { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px;
 :root.sting .track.sting[aria-selected="true"] { background: linear-gradient(135deg, #24301a, #3a1430); border-color: #c6ff1a; }
 :root.sting .card { border-color: #3a3a4f; }
 :root.sting .num.top, :root.sting .card .score { color: #c6ff1a; }
+.box.scan .sn { font-weight: 600; } .box.scan .ff { margin-top: 6px; color: var(--muted); font-size: 14px; }
+.stats { display: flex; gap: 16px; margin-top: 10px; font-size: 14px; color: var(--muted); } .stats b { color: var(--ink); font: 800 18px var(--display); }
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 30; overflow: hidden; }
+.confetti i { position: absolute; top: -12px; width: 8px; height: 12px; border-radius: 2px; animation: fall 1.8s ease-in forwards; }
+@keyframes fall { to { transform: translate(var(--x), 105vh) rotate(540deg); opacity: .9; } }
