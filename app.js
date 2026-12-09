@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.3.0";
+const VERSION = "1.3.1";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -88,8 +88,8 @@ function span(ms) { const h = Math.round(ms / 3600000); return h < 24 ? `${h}h` 
 const isoDate = (t) => new Date(t + 5.5 * 3600000).toISOString().slice(0, 10);
 const allJobs = () => (S.doc && Array.isArray(S.doc.jobs) ? S.doc.jobs : []);
 const trackOf = (j) => (j.track === "sting" ? "sting" : "core");
-/* CA / tax / finance roles live in Core; career-switch roles live in Sting Energy; any travel-industry job also shows in Sting Energy. */
-const tracksOf = (j) => { const t = [trackOf(j)]; if (t[0] === "core" && Array.isArray(j.pathways) && j.pathways.includes("travel-industry")) t.push("sting"); return t; };
+/* One dashboard per job: desk roles (CA, tax, finance, incl. at travel companies) in Core; roles with travel or a career switch in Sting Energy. */
+const tracksOf = (j) => [trackOf(j)];
 const jobs = () => allJobs().filter((j) => tracksOf(j).includes(S.track));
 const byId = (id) => allJobs().find((j) => j.id === id);
 const scoreOf = (j) => (typeof j.score === "number" ? Math.round(j.score) : null);
