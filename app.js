@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -88,7 +88,9 @@ function span(ms) { const h = Math.round(ms / 3600000); return h < 24 ? `${h}h` 
 const isoDate = (t) => new Date(t + 5.5 * 3600000).toISOString().slice(0, 10);
 const allJobs = () => (S.doc && Array.isArray(S.doc.jobs) ? S.doc.jobs : []);
 const trackOf = (j) => (j.track === "sting" ? "sting" : "core");
-const jobs = () => allJobs().filter((j) => trackOf(j) === S.track);
+/* CA / tax / finance roles live in Core; career-switch roles live in Sting Energy; any travel-industry job also shows in Sting Energy. */
+const tracksOf = (j) => { const t = [trackOf(j)]; if (t[0] === "core" && Array.isArray(j.pathways) && j.pathways.includes("travel-industry")) t.push("sting"); return t; };
+const jobs = () => allJobs().filter((j) => tracksOf(j).includes(S.track));
 const byId = (id) => allJobs().find((j) => j.id === id);
 const scoreOf = (j) => (typeof j.score === "number" ? Math.round(j.score) : null);
 function stageOf(j) {
@@ -204,7 +206,7 @@ function render() {
   const overdue = jobs().filter((j) => stageOf(j) === "apply" && applyBy(j) !== null && Date.now() > applyBy(j)).length;
   const due = jobs().filter(isDue).length;
   const asked = jobs().filter((j) => j.status === "referral" && j.referralStatus === "asked").length;
-  const otherNew = allJobs().filter((j) => trackOf(j) !== S.track && j.status === "review" && !S.seen.has(j.id)).length;
+  const otherNew = allJobs().filter((j) => !tracksOf(j).includes(S.track) && j.status === "review" && !S.seen.has(j.id)).length;
   document.documentElement.classList.toggle("sting", S.track === "sting");
   const subs = { new: newCount ? `${newCount} unseen` : "", referral: asked ? `${asked} waiting` : "", apply: overdue ? `${overdue} overdue` : "", applied: due ? `${due} follow up` : "" };
   const last = S.doc.lastScanAt ? `Last scan ${ago(S.doc.lastScanAt)}.` : "No scan yet.";
@@ -408,7 +410,7 @@ function openJob(id) {
       <a class="btn" href="${esc(search)}" target="_blank" rel="noopener">Find people at ${esc(String(j.company).replace(/\(.*\)/, "").trim())} on LinkedIn</a>
       <p class="hint" style="text-align:left;margin-top:8px">Your 2nd-degree connections show first. A short, polite note works better than "hi, refer me pls".</p>
       ${j.referralStatus ? `<p style="margin-top:8px"><b>Status:</b> ${esc(REF_LABEL[j.referralStatus] || j.referralStatus)}</p>` : ""}</div>` : "";
-  const facts = [["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Dashboard", TRACKS[trackOf(j)].label + (j.lane === "backup" ? " · Backup lane" : "")], ["Work mode", j.workMode], ["Work travel", j.travelPct], ["Pay", j.salary], ["Visa", j.visa],
+  const facts = [["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Dashboard", tracksOf(j).map((t) => TRACKS[t].label).join(" + ") + (j.lane === "backup" ? " · Backup lane" : "")], ["Work mode", j.workMode], ["Work travel", j.travelPct], ["Pay", j.salary], ["Visa", j.visa],
     ["Referral", j.referralStatus ? REF_LABEL[j.referralStatus] : ""], ["Source", j.source], ["Apply via", j.method],
     ["Posted", j.postedAt ? `${day(j.postedAt)} (${ago(j.postedAt)})` : j.postedText], ["Found", j.addedAt ? `${day(j.addedAt)} (${ago(j.addedAt)})` : ""]].filter((f) => f[1]);
   sheet(`
