@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "1.5.1";
+const VERSION = "2.0";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -74,7 +74,8 @@ const S = {
   token: ls.get("dz.token", ""),
   doc: ls.get("dz.cache." + USER, null),
   sha: null,
-  stage: ls.get("dz.stage", "new"),
+  tab: "today", stage: ls.get("dz.stage", "new"), look: ls.get("dz.look", "auto"),
+  cheers: ls.get("dz.cheers." + USER, []), prof: ls.get("dz.prof." + USER, null),
   newView: ls.get("dz.newView", "swipe"),
   track: ls.get("dz.track", "core") === "sting" ? "sting" : "core",
   seen: new Set(ls.get("dz.seen." + USER, [])),
@@ -140,6 +141,7 @@ async function load(quiet) {
     const { doc, sha } = await fetchDoc();
     S.doc = doc; S.sha = sha; S.loadedAt = Date.now();
     ls.set("dz.cache." + USER, doc);
+    loadExtras();
   } catch (e) {
     if (e.code === "key") { S.token = ""; ls.del("dz.token"); toast("That key no longer works. Ask Ganesh for a new one."); }
     else toast(navigator.onLine ? "Couldn't refresh. Showing saved data." : "You're offline. Showing saved data.");
@@ -149,7 +151,9 @@ async function load(quiet) {
 let chain = Promise.resolve();
 function saveJob(id, patch, msg) {
   const j = byId(id); if (!j) return;
+  const was = acornsIn(allJobs());
   Object.assign(j, patch, { updatedAt: new Date().toISOString() });
+  celebrate(was, acornsIn(allJobs()));
   ls.set("dz.cache." + USER, S.doc);
   S.pending++; render();
   chain = chain.then(async () => {
@@ -199,11 +203,151 @@ function act(a, id) {
   if (S.open === id) openJob(id);
 }
 
+/* ---------- Today, Climb, gifts ---------- */
+const isXmas = () => S.look === "xmas" || (S.look === "auto" && inSeason());
+const iconsHtml = () => `<div class="icons">
+        <button class="icon ${S.loading || S.pending ? "spin" : ""}" data-do="refresh" aria-label="Refresh"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5"/></svg></button>
+        <button class="icon" data-do="me" aria-label="My profile and help"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-7 8-7s7 2 8 7"/></svg></button>
+        <button class="icon" data-do="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button></div>`;
+function navHtml() {
+  const icon = { today: '<path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7C8 7 6 3 9 3s3 4 3 4 0-4 3-4 1 4-3 4z"/>', jobs: '<path d="M4 8h16v12H4zM9 8V5h6v3M4 13h16"/>', climb: '<path d="M2 20 10 6l4 7 2-3 6 10zM10 6V2l4 1.5L10 5"/>' };
+  return `<nav class="tabs" aria-label="Main">${[["today", "Today"], ["jobs", "Jobs"], ["climb", "My climb"]].map(([k, l]) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true">${icon[k]}</svg>${l}</button>`).join("")}</nav>`;
+}
+const movesOf = (list) => list.flatMap((j) => [j.decidedAt, j.referralAskedAt, j.appliedAt, j.offerAt, j.closedAt].filter(Boolean).map(ts));
+function weekLights() {
+  const days = new Set(movesOf(allJobs()).map(isoDate));
+  const today = new Date(Date.now() + 5.5 * 3600000), mon = Date.now() - ((today.getUTCDay() + 6) % 7) * DAY;
+  return Array.from({ length: 7 }, (_, i) => days.has(isoDate(mon + i * DAY)));
+}
+/* The one thing worth doing next, across both dashboards. */
+function nextMove() {
+  const l = allJobs(), days = (v) => Math.floor((Date.now() - (ts(v) || Date.now())) / DAY);
+  const rank = (j) => (scoreOf(j) ?? { easy: 78, stretch: 72, wild: 66 }[leapOf(j)]);
+  const best = (f) => l.filter(f).sort((a, b) => rank(b) - rank(a))[0];
+  let j;
+  if ((j = l.filter((x) => x.interviewAt && ts(x.interviewAt) > Date.now()).sort((a, b) => ts(a.interviewAt) - ts(b.interviewAt))[0])) return [j, `Interview ${when(ts(j.interviewAt))}`, "Read the job once more and pick two stories to tell.", "Open it"];
+  if ((j = best((x) => stageOf(x) === "apply"))) return [j, "Send this application", "Your answers are ready to copy. Ten minutes, 20 acorns.", "Apply now"];
+  if ((j = best(isDue))) return [j, "Give them a polite nudge", `You applied ${ago(j.appliedAt)}. One short follow-up, 5 acorns.`, "Follow up"];
+  if ((j = best((x) => x.status === "referral" && x.referralStatus === "asked" && days(x.referralAskedAt) >= 3))) return [j, "Stop waiting, apply anyway", `You asked ${ago(j.referralAskedAt)}. You did your part.`, "Move it on"];
+  if ((j = best((x) => x.status === "referral" && x.referralStatus !== "asked"))) {
+    const p = j.referral && Array.isArray(j.referral.people) && j.referral.people[0];
+    return [j, p ? `Message ${p.name.replace(/^CA /, "")}` : "Find one person to ask", `Shortlisted ${ago(j.decidedAt)}. The note is already written for you.`, "See the note"];
+  }
+  return null;
+}
+/* Three jobs a day: two Core and one Sting, best and freshest first. Fixed for the day, so refreshing never reshuffles them. */
+function gifts() {
+  const key = "dz.gifts." + USER, today = isoDate(Date.now());
+  let g = ls.get(key, null);
+  if (g && g.d === today && g.ids.every(byId)) return g;
+  const old = new Set((g && g.past) || []);
+  const pool = allJobs().filter((j) => j.status === "review" && !j.sample);
+  const fresh = (j) => (scoreOf(j) ?? { easy: 80, stretch: 75, wild: 70 }[leapOf(j)]) - Math.min(40, (Date.now() - (ts(j.postedAt) || ts(j.addedAt) || 0)) / DAY) - (old.has(j.id) ? 30 : 0);
+  const top = (t) => pool.filter((j) => trackOf(j) === t).sort((a, b) => fresh(b) - fresh(a));
+  const c = top("core"), s = top("sting");
+  const ids = [...c.slice(0, 2), ...s.slice(0, 1), ...c.slice(2), ...s.slice(1)].slice(0, 3).map((j) => j.id);
+  g = { d: today, ids, open: [], past: [...((g && g.past) || []), ...ids].slice(-60) };
+  if (ids.length) ls.set(key, g);
+  return g;
+}
+function openGift(el) {
+  const g = gifts(), id = el.dataset.gift;
+  if (g.open.includes(id)) return openJob(id);
+  el.classList.add("pop");
+  setTimeout(() => { g.open.push(id); ls.set("dz.gifts." + USER, g); S.seen.add(id); ls.set("dz.seen." + USER, [...S.seen]); openJob(id); render(); }, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 520);
+}
+const GIFT_DONE = { referral: "Shortlisted", skipped: "Skipped", later: "Later", approved: "To apply", submitted: "Applied" };
+function giftsHtml(xmas) {
+  const g = gifts(), js = g.ids.map(byId);
+  if (!js.length) return `<div class="empty"><b>Nothing under the tree</b>You've decided on every job. New ones arrive after the next scan.</div>`;
+  const left = js.filter((j) => j.status === "review").length;
+  return `<section class="gifts"><div class="bar"><h2>${left ? `${xmas ? "Today's presents" : "Today's three"}` : "All done for today"}</h2><span class="hint">${left ? `${left} to decide` : "See you tomorrow"}</span></div>
+    <div class="giftrow">${js.map((j, i) => {
+      const open = g.open.includes(j.id) || j.status !== "review", done = GIFT_DONE[j.status];
+      return `<button class="gift ${open ? "open" : ""} ${done ? "done" : ""}" data-gift="${esc(j.id)}" aria-label="${open ? esc(`${j.role} at ${j.company}`) : `Unwrap job ${i + 1}`}">
+        ${open ? `<span class="tagline">${isSting(j) ? LEAP[leapOf(j)][0] : scoreOf(j) ?? "–"}</span><b>${esc(j.company)}</b><small>${esc(j.role)}</small><em>${done || "Decide"}</em>` : `${gift(isSting(j) ? 2 : i, xmas)}<em>${isSting(j) ? "Sting" : "Core"}</em>`}</button>`;
+    }).join("")}</div></section>`;
+}
+function pistaSays() {
+  if (S.line) return S.line;
+  const m = movesOf(allJobs()), d = m.length ? Math.floor((Date.now() - Math.max(...m)) / DAY) : 0;
+  const g = gifts(), done = g.ids.length && g.ids.every((id) => byId(id).status !== "review");
+  const u = allJobs().filter((j) => j.status === "review").length;
+  const line = pick(done ? PISTA.done : d >= 4 ? PISTA.back : m.length ? pick([PISTA.fresh, PISTA.start]) : PISTA.start).replace("{d}", d).replace("{u}", u);
+  if (!done) S.line = line;
+  return line;
+}
+function todayHtml(xmas) {
+  const n = acornsIn(allJobs()), i = campIndex(n), next = CAMPS[i + 1], mv = nextMove();
+  const h = new Date(Date.now() + 5.5 * 3600000).getUTCHours();
+  const hi = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 17 ? "Hello" : "Good evening";
+  const c = S.cheers[S.cheers.length - 1], cheer = c && c.id !== ls.get("dz.cheerSeen." + USER, "") ? c : null;
+  const un = (t) => allJobs().filter((j) => trackOf(j) === t && j.status === "review").length;
+  const standalone = window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  return `<div class="hero">${scene(n, weekLights(), xmas)}${xmas ? snow() : ""}
+      <div class="herotop"><h1>${hi}, ${esc(ME.name)}</h1>${iconsHtml()}</div></div>
+    <div class="says"><p>${esc(pistaSays())}</p></div>
+    <button class="meter" data-tab="climb"><span><b>${n}</b> acorns · ${CAMPS[i].name}</span><span class="track-line"><i style="width:${next ? Math.round(((n - CAMPS[i].at) / (next.at - CAMPS[i].at)) * 100) : 100}%"></i></span><small>${next ? `${next.at - n} more to ${next.name}` : "Only the offer left"}</small></button>
+    ${cheer ? `<div class="cheer"><h2>From Ganesh</h2><p>${esc(cheer.text)}</p><button class="b quiet" data-do="hidecheer" data-id="${esc(cheer.id)}">Got it</button></div>` : ""}
+    ${giftsHtml(xmas)}
+    ${mv ? `<section class="move"><h2>${esc(mv[1])}</h2><p class="who">${esc(mv[0].role)}, ${esc(String(mv[0].company).replace(/\(.*\)/, "").trim())}</p><p>${esc(mv[2])}</p><button class="b primary" data-open="${esc(mv[0].id)}">${esc(mv[3])}</button></section>` : ""}
+    <div class="doors"><button class="door core" data-tab="jobs" data-go="core"><b>Core</b><span>${un("core")} waiting</span><small>Tax brain, good chair</small></button>
+      <button class="door sting" data-tab="jobs" data-go="sting"><b>Sting Energy</b><span>${un("sting")} waiting</span><small>Passport brain, no chair</small></button></div>
+    ${S.doc.scanNote ? `<p class="gossip"><b>Scan gossip.</b> ${esc(S.doc.scanNote)}</p>` : ""}
+    ${!standalone && /iPhone|iPad/.test(navigator.userAgent) && !ls.get("dz.hideInstall", false) ? `<div class="box next"><p><strong>Install it:</strong> tap Share, then <strong>Add to Home Screen</strong>.</p><div class="actions" style="margin-top:8px"><button class="b quiet" data-do="hideInstall">Got it</button></div></div>` : ""}
+    <p class="foot">Day Zero ${VERSION}${S.pending ? " · saving…" : ""}</p>`;
+}
+function climbHtml(xmas) {
+  const l = allJobs(), n = acornsIn(l), here = campIndex(n), got = BADGES.map((b) => b[2](l));
+  const cnt = (f) => l.filter(f).length;
+  return `<header class="head"><div><h1>My climb</h1><p class="hello"><strong>${n} acorns</strong>, all from real moves.</p></div>${iconsHtml()}</header>
+    <div class="treebox">${tree(l)}<p><b>${got.filter(Boolean).length} of ${BADGES.length}</b> ${xmas ? "ornaments on your tree" : "badges earned"}</p></div>
+    <ul class="badges">${BADGES.map((b, i) => `<li class="${got[i] ? "got" : ""}"><i style="--c:${ORN[i]}"></i><span><b>${b[0]}</b><small>${b[1]}</small></span></li>`).join("")}</ul>
+    <div class="bar"><h2>The trail</h2></div>
+    <ol class="camps">${CAMPS.map((c, i) => `<li class="${i < here ? "past" : i === here ? "here" : ""}"><b>${c.name}</b><span>${c.at} acorns</span>${i <= here ? `<small>${c.line}</small>` : ""}</li>`).reverse().join("")}</ol>
+    <div class="bar"><h2>So far</h2></div>
+    <div class="sofar"><div><b>${cnt(pastShort)}</b>shortlisted</div><div><b>${cnt((j) => j.referralAskedAt)}</b>people asked</div><div><b>${cnt((j) => j.appliedAt)}</b>applied</div><div><b>${cnt((j) => j.interviewAt || ["interview", "offer"].includes(j.status))}</b>interviews</div></div>
+    <p class="foot">Day Zero ${VERSION}</p>`;
+}
+function celebrate(was, now) {
+  if (now <= was) return;
+  const p = document.createElement("div"); p.className = "plus"; p.textContent = `+${now - was} acorn${now - was > 1 ? "s" : ""}`; p.setAttribute("aria-hidden", "true");
+  document.body.appendChild(p); setTimeout(() => p.remove(), 1500);
+  const c = campIndex(now); if (c <= campIndex(was)) return;
+  const o = document.createElement("div"); o.className = "campup"; o.setAttribute("role", "dialog"); o.setAttribute("aria-label", "New camp reached");
+  o.innerHTML = `<div>${pista(150, isXmas())}<h2>${CAMPS[c].name}!</h2><p>${CAMPS[c].line}</p><button class="b primary">Keep climbing</button></div>`;
+  o.onclick = (e) => { e.stopPropagation(); if (e.target === o || e.target.closest("button")) o.remove(); };
+  setTimeout(() => { document.body.appendChild(o); confetti(); $("button", o).focus(); }, 500);
+}
+/* Notes from Ganesh and the profile (with the referral-note wording) sit in the private store. Both are optional. */
+async function loadExtras() {
+  const get = async (path) => { const r = await gh("GET", null, path); return r.ok ? JSON.parse(b64dec((await r.json()).content)) : null; };
+  try {
+    const [c, p] = await Promise.all([get(ME.path.replace("jobs.json", "cheers.json")), get(ME.profile)]);
+    if (c && Array.isArray(c.notes)) { S.cheers = c.notes.filter((x) => x && x.text); ls.set("dz.cheers." + USER, S.cheers); }
+    if (p) { S.prof = p; ls.set("dz.prof." + USER, p); }
+    if ($("#sheet").hidden) render();
+  } catch {}
+}
+function noteHtml(j, people) {
+  const t = S.prof && S.prof.refNote && S.prof.refNote[trackOf(j)]; if (!t) return "";
+  const first = people[0] ? people[0].name.replace(/^(CA|Dr\.?|Mr\.?|Ms\.?) /i, "").split(" ")[0] : "there";
+  const co = String(j.company || "").replace(/\(.*\)/, "").trim();
+  const v = t.replace("{first}", first).replace("{role}", String(j.role || "").replace(/\(.*?\)/g, "").trim()).replace("{company}", co);
+  return `<div class="refnote"><label class="f" for="refnote">Your note, ready to send</label><textarea id="refnote">${esc(v)}</textarea><button class="b" data-do="copyref">Copy note</button></div>`;
+}
+
 /* ---------- render: main ---------- */
 function render() {
   const app = $("#app");
+  const xmas = isXmas();
+  document.documentElement.classList.toggle("xmas", xmas);
+  document.documentElement.classList.toggle("sting", !!S.token && S.tab === "jobs" && S.track === "sting");
+  $('meta[name="theme-color"]').content = xmas ? "#0c2f3f" : "#1f3a63";
   if (!S.token) { app.innerHTML = setupHtml(); bindSetup(); return; }
   if (!S.doc) { app.innerHTML = `<div class="empty" style="margin-top:20vh"><b>Loading your jobs…</b>First load needs the internet.</div>`; return; }
+  if (S.tab === "today") { app.innerHTML = todayHtml(xmas) + navHtml(); return; }
+  if (S.tab === "climb") { app.innerHTML = climbHtml(xmas) + navHtml(); return; }
   const counts = Object.fromEntries(STAGES.map((s) => [s.key, 0]));
   jobs().forEach((j) => counts[stageOf(j)]++);
   const newCount = jobs().filter((j) => j.status === "review" && !S.seen.has(j.id)).length;
@@ -211,19 +355,14 @@ function render() {
   const due = jobs().filter(isDue).length;
   const asked = jobs().filter((j) => j.status === "referral" && j.referralStatus === "asked").length;
   const otherNew = allJobs().filter((j) => !tracksOf(j).includes(S.track) && j.status === "review" && !S.seen.has(j.id)).length;
-  document.documentElement.classList.toggle("sting", S.track === "sting");
   const subs = { new: newCount ? `${newCount} unseen` : "", referral: asked ? `${asked} waiting` : "", apply: overdue ? `${overdue} overdue` : "", applied: due ? `${due} follow up` : "" };
   const last = S.doc.lastScanAt ? `Last scan ${ago(S.doc.lastScanAt)}.` : "No scan yet.";
   const standalone = window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
   app.innerHTML = `
     <header class="head">
-      <div><h1>${esc((S.greet ||= pick(GREET)).replace("{n}", ME.name))}</h1>
-        <p class="hello">${newCount ? `<strong>${newCount} new job${newCount > 1 ? "s" : ""}</strong> to look at. ` : ""}${esc(last)}</p></div>
-      <div class="icons">
-        <button class="icon ${S.loading || S.pending ? "spin" : ""}" data-do="refresh" aria-label="Refresh">⟳</button>
-        <button class="icon" data-do="me" aria-label="My profile and help">☺</button>
-        <button class="icon" data-do="settings" aria-label="Settings">⚙</button>
-      </div>
+      <div><h1>${S.track === "sting" ? "Sting Energy" : "Core"}</h1>
+        <p class="hello">${newCount ? `<strong>${newCount} unseen</strong>. ` : ""}${esc(last)}</p></div>
+      ${iconsHtml()}
     </header>
     <div class="tracks" role="tablist" aria-label="Dashboard">${Object.entries(TRACKS).map(([k, t]) => `
       <button role="tab" class="track ${k}" aria-selected="${S.track === k}" data-track="${k}"><b>${k === "sting" ? "⚡ " : ""}${t.label}</b><small>${t.sub}</small></button>`).join("")}
@@ -237,7 +376,7 @@ function render() {
     </nav>
     ${S.stage === "new" ? scanCardHtml() : ""}
     ${stageHtml()}
-    <p class="foot">Day Zero ${VERSION}${S.pending ? " · saving…" : ""}</p>`;
+    <p class="foot">Day Zero ${VERSION}${S.pending ? " · saving…" : ""}</p>${navHtml()}`;
 }
 
 function scanCardHtml() {
@@ -247,7 +386,7 @@ function scanCardHtml() {
   const bits = [];
   if (d.scanNote) bits.push(`<p class="sn">${esc(d.scanNote)}</p>`);
   if (d.funFact) bits.push(`<p class="ff"><b>Fun fact:</b> ${esc(d.funFact)}</p>`);
-  const stats = `<div class="stats"><span><b>${wk}</b> applied this week</span><span>${st ? `<b>${st}</b>-day streak${st >= 3 ? " 🔥" : ""}` : `<b>0</b> streak (rookie numbers)`}</span></div>`;
+  const stats = `<div class="stats"><span><b>${wk}</b> applied this week</span>${st > 1 ? `<span><b>${st}</b>-day streak</span>` : ""}</div>`;
   return `<div class="box scan">${bits.join("") || `<p class="sn">${esc(pick(["The scan's fun line shows up here after the next run.", "No scan gossip yet. Check back after Wednesday."]))}</p>`}${stats}</div>`;
 }
 
@@ -416,6 +555,7 @@ function openJob(id) {
   const refBox = ["new", "referral", "apply"].includes(st) && j.company ? `<div class="box ref"><h4>Ask for a referral</h4>
       ${people.length ? `<ul class="people">${people.map((x) => `<li>${safeUrl(x.url) ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}<small>${esc(x.title || "")}</small></li>`).join("")}</ul>` : ""}
       <a class="btn" href="${esc(search)}" target="_blank" rel="noopener">Find people at ${esc(String(j.company).replace(/\(.*\)/, "").trim())} on LinkedIn</a>
+      ${noteHtml(j, people)}
       <p class="hint" style="text-align:left;margin-top:8px">Your 2nd-degree connections show first. A short, polite note works better than "hi, refer me pls".</p>
       ${j.referralStatus ? `<p style="margin-top:8px"><b>Status:</b> ${esc(REF_LABEL[j.referralStatus] || j.referralStatus)}</p>` : ""}</div>` : "";
   const facts = [isSting(j) ? ["Leap", `${LEAP[leapOf(j)][1]}: ${LEAP[leapOf(j)][2]}`] : ["Score", scoreOf(j) !== null ? `${scoreOf(j)} / 100${j.fit ? ` · ${j.fit}` : ""}` : "Not scored"], ["Dashboard", tracksOf(j).map((t) => TRACKS[t].label).join(" + ") + (j.lane === "backup" ? " · Backup lane" : "")], ["Work mode", j.workMode], ["Work travel", j.travelPct], ["Pay", j.salary], ["Visa", j.visa],
@@ -461,6 +601,9 @@ function reasonSheet(id, mode) {
 }
 /* ---------- profile / help ---------- */
 const HELP = [
+  ["Today", "Three jobs a day, wrapped. Open them, decide, leave. Above them is one next move, so you never have to work out where to start."],
+  ["Acorns", "Every real move earns acorns and takes Pista up the mountain: skip 1, shortlist 2, ask for a referral 5, get one 10, apply 20, follow up 5, interview 50. Even a rejection earns 10, because you showed up."],
+  ["Lights", "The seven bulbs are this week, Monday to Sunday. A bulb lights on any day you make a move. No streaks to break."],
   ["The idea", "Twice a week a scan hunts jobs for you, scores them out of 100 and drops the decent ones (60+) here. You decide. Nobody applies on your behalf, ever."],
   ["Two dashboards", "Core is the sensible-adult search: transfer pricing, in-house and GCC, ₹17 LPA and up. Sting Energy ⚡ is the experimental one: travel, ESG, CSR, impact, hospitality. No pay floor, junior titles allowed, chaos encouraged. Switch at the top; each keeps its own pipeline."],
   ["New", "Swipe right to shortlist, left to skip (pick a reason, it teaches the scan), or tap Later. Scores: 80+ strong fit, 70–79 good, 60–69 stretch."],
@@ -470,7 +613,7 @@ const HELP = [
   ["Talks", "Interviews and offers. Add the interview date so future-you remembers. Offers get their own celebration later."],
   ["Sting Energy", "No scores here on purpose. Each job shows the size of the leap instead: Easy switch (uses your CA skills), Stretch (some new skills), or Wild card (pure passion pick). Newest jobs come first."],
   ["Labels", "Learn on the job = a CA role next to transfer pricing that you can grow into while working; the job says what you'd pick up. Backup = Big 4 or consulting (allowed, not preferred). Visa = abroad, needs sponsorship. Tags show the travel angle: travel industry, travel for work, or remote."],
-  ["Privacy", "Your list lives in a private store only you and Ganesh can open. Your pay and notice never show on any leaderboard."],
+  ["Privacy", "Your list lives in a private store only you and Ganesh can open. Ganesh also has a progress page: it shows what you shortlisted, asked, applied to and skipped, so he can cheer and help. It never shows your private notes. Your pay and notice never show on any leaderboard."],
 ];
 async function meSheet() {
   sheet(`<div class="ptop"><div><h2>${esc(ME.name)}</h2><p>${esc(ME.nick || "")} · Day Zero ${VERSION}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
@@ -499,6 +642,8 @@ async function openResume(path, name) {
 function settingsSheet() {
   sheet(`<div class="ptop"><div><h2>Settings</h2><p>Signed in as ${esc(ME.name)}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
     <div class="box"><dl class="facts"><dt>Jobs</dt><dd>${jobs().length}</dd><dt>Last scan</dt><dd>${S.doc && S.doc.lastScanAt ? esc(when(ts(S.doc.lastScanAt))) : "None yet"}</dd><dt>Synced</dt><dd>${S.loadedAt ? esc(when(S.loadedAt)) : "Not this session"}</dd><dt>Version</dt><dd>${VERSION}</dd></dl></div>
+    <div class="box"><h4>Look</h4><div class="seg">${[["auto", "Auto"], ["xmas", "Christmas"], ["classic", "Everyday"]].map(([k, l]) => `<button data-do="look" data-look="${k}" aria-pressed="${S.look === k}">${l}</button>`).join("")}</div>
+      <p class="hint" style="text-align:left;margin-top:8px">Auto wears Christmas until 6 January, then changes back by itself.</p></div>
     <div class="box"><h4>On this phone</h4><p>Your access key is saved only on this phone. Remove it if you hand the phone to someone else.</p>
       <div class="actions" style="margin-top:10px"><button class="b danger" data-do="forget">Remove key from this phone</button></div></div>`);
 }
@@ -516,6 +661,8 @@ function onSheetClick(e) {
     case "close": return closeSheet();
     case "savenote": saveJob(t.dataset.id, { myNote: $("#mynote").value.trim() }, "note"); toast("Note saved."); return;
     case "saveiv": { const v = $("#iv").value; saveJob(t.dataset.id, { interviewAt: v ? new Date(v).toISOString() : "" }, "interview date"); toast("Date saved."); return openJob(t.dataset.id); }
+    case "copyref": { const v = $("#refnote").value; navigator.clipboard?.writeText(v).then(() => toast("Copied. Paste it on LinkedIn, then tap Asked."), () => toast("Couldn't copy")); return; }
+    case "look": S.look = t.dataset.look; ls.set("dz.look", S.look); render(); return settingsSheet();
     case "resume": return openResume(t.dataset.path, t.dataset.name);
     case "forget": ls.del("dz.token"); ls.del("dz.cache." + USER); S.token = ""; S.doc = null; return closeSheet();
   }
@@ -542,8 +689,12 @@ function bindSetup() {
 
 /* ---------- events ---------- */
 document.addEventListener("click", (e) => {
-  if (e.target.closest("#sheet")) return;
-  const t = e.target.closest("[data-stage],[data-track],[data-view],[data-open],[data-act],[data-do]"); if (!t) return;
+  /* A sheet button can redraw the sheet before this runs; without isConnected the same tap would save twice. */
+  if (!e.target.isConnected || e.target.closest("#sheet")) return;
+  const t = e.target.closest("[data-tab],[data-gift],[data-stage],[data-track],[data-view],[data-open],[data-act],[data-do]"); if (!t) return;
+  if (t.dataset.tab) { S.tab = t.dataset.tab; if (t.dataset.go) { S.track = t.dataset.go; ls.set("dz.track", S.track); S.stage = "new"; } render(); return scrollTo(0, 0); }
+  if (t.dataset.gift) return openGift(t);
+  if (t.dataset.do === "hidecheer") { ls.set("dz.cheerSeen." + USER, t.dataset.id); return render(); }
   if (t.dataset.stage) { S.stage = t.dataset.stage; ls.set("dz.stage", S.stage); return render(); }
   if (t.dataset.track) { S.track = t.dataset.track; ls.set("dz.track", S.track); S.stage = "new"; ls.set("dz.stage", "new"); return render(); }
   if (t.dataset.view) { S.newView = t.dataset.view; ls.set("dz.newView", S.newView); return render(); }
@@ -555,7 +706,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.do === "hideInstall") { ls.set("dz.hideInstall", true); return render(); }
 });
 const _render = render;
-render = function () { _render(); if (S.token && S.doc && S.stage === "new" && S.newView === "swipe") bindDeck(); };
+render = function () { _render(); if (S.token && S.doc && S.tab === "jobs" && S.stage === "new" && S.newView === "swipe") bindDeck(); };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.token && Date.now() - S.loadedAt > 60000) load(true); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 render();
