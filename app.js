@@ -1,6 +1,6 @@
 /* Day Zero mobile app. Data lives in a private GitHub repo; this page reads and writes it with the person's own access key. */
 "use strict";
-const VERSION = "2.0";
+const VERSION = "2.1";
 const CFG = {
   owner: "Neelkanth-67",
   repo: "day-zero-data",
@@ -139,11 +139,12 @@ async function load(quiet) {
   S.loading = true; if (!quiet) render();
   try {
     const { doc, sha } = await fetchDoc();
-    S.doc = doc; S.sha = sha; S.loadedAt = Date.now();
-    ls.set("dz.cache." + USER, doc);
+    const ahead = mergeLocal(doc); S.sha = sha; S.loadedAt = Date.now();
+    ls.set("dz.cache." + USER, S.doc);
     loadExtras();
+    if (ahead && !S.pending) push("synced changes kept on her phone");
   } catch (e) {
-    if (e.code === "key") { S.token = ""; ls.del("dz.token"); toast("That key no longer works. Ask Ganesh for a new one."); }
+    if (e.code === "key") keyDied();
     else toast(navigator.onLine ? "Couldn't refresh. Showing saved data." : "You're offline. Showing saved data.");
   } finally { S.loading = false; render(); }
 }
@@ -155,23 +156,48 @@ function saveJob(id, patch, msg) {
   Object.assign(j, patch, { updatedAt: new Date().toISOString() });
   celebrate(was, acornsIn(allJobs()));
   ls.set("dz.cache." + USER, S.doc);
+  push(msg);
+}
+/* A save that can't get through stays in the phone's cache. The next load (reopen, refresh or back online) sends it. */
+function push(msg) {
   S.pending++; render();
   chain = chain.then(async () => {
     for (let attempt = 0; attempt < 4; attempt++) {
       if (attempt > 0 || !S.sha) { const fresh = await fetchDoc(); S.sha = fresh.sha; mergeLocal(fresh.doc); }
       const res = await gh("PUT", { message: `${ME.name}: ${msg}`, content: b64enc(JSON.stringify(S.doc, null, 1)), sha: S.sha });
       if (res.ok) { S.sha = (await res.json()).content.sha; return; }
+      if (res.status === 401) throw Object.assign(new Error("key"), { code: "key" });
       if (res.status !== 409 && res.status !== 422) throw new Error("GitHub said " + res.status);
     }
     throw new Error("busy");
-  }).catch(() => { toast("Couldn't save that change. Pull to refresh and try again."); load(true); })
+  }).catch((e) => { if (e.code === "key") keyDied(); else toast(navigator.onLine ? "Not saved yet. It's kept on this phone and will try again." : "You're offline. Kept on this phone, saves when you're back."); })
     .finally(() => { S.pending--; render(); });
 }
-/* Keep the newest file from GitHub, then lay this phone's unsaved edits on top (newest updatedAt wins per job). */
+/* Keep the newest file from GitHub, then lay this phone's unsaved edits on top (newest updatedAt wins per job). True if this phone had something newer. */
 function mergeLocal(fresh) {
-  const mine = new Map(allJobs().map((j) => [j.id, j]));
-  fresh.jobs = fresh.jobs.map((f) => { const m = mine.get(f.id); return m && (ts(m.updatedAt) || 0) > (ts(f.updatedAt) || 0) ? m : f; });
-  S.doc = fresh;
+  const mine = new Map(allJobs().map((j) => [j.id, j])); let ahead = false;
+  fresh.jobs = fresh.jobs.map((f) => { const m = mine.get(f.id); if (!m || (ts(m.updatedAt) || 0) <= (ts(f.updatedAt) || 0)) return f; ahead = true; return m; });
+  S.doc = fresh; return ahead;
+}
+/* The key expired or was deleted. Her list and unsaved taps stay in the cache until a new key is pasted. */
+function keyDied() { S.token = ""; ls.del("dz.token"); ls.set("dz.keyDead", true); if (!$("#sheet").hidden) closeSheet(); render(); }
+async function useKey(k) {
+  const old = S.token; S.token = k;
+  try {
+    const { doc, sha } = await fetchDoc();
+    const ahead = mergeLocal(doc); S.sha = sha; S.loadedAt = Date.now();
+    ls.set("dz.token", k); ls.set("dz.keySince", Date.now()); ls.del("dz.keyDead"); ls.set("dz.cache." + USER, S.doc);
+    loadExtras(); render(); if (ahead) push("synced changes kept on her phone");
+  } catch (e) { S.token = old; throw e; }
+}
+const keyProblem = (e) => e.code === "key" ? "That key didn't work. Check you copied all of it." : e.code === "perm" ? "The key works but can't open your job list. Ask Ganesh to give it Contents: Read and write." : e.code === "missing" ? "This key can't see your job list. Ask Ganesh to pick day-zero-data for it." : "Couldn't reach GitHub. Check your internet.";
+/* A heads-up from 10 days before the key's end date (keyExpires in the private profile), until a new one is pasted on this phone. */
+function keyHtml() {
+  const end = S.prof && ts(S.prof.keyExpires + "T12:00:00+05:30"); if (!end) return "";
+  const left = Math.ceil((end - Date.now()) / DAY);
+  if (left > 10 || left < 1 || ls.get("dz.keySince", 0) > end - 40 * DAY) return "";
+  return `<div class="box keybox"><h4>Your key retires on ${day(end)}</h4><p>Ganesh has to send you a new one. When it arrives, copy it and paste it here. Nothing you've done gets lost.</p>
+    <div class="actions" style="margin-top:10px"><button class="b primary" data-do="newkey">Paste new key</button><button class="b" data-do="keydone">Already did it</button></div></div>`;
 }
 
 /* ---------- actions ---------- */
@@ -289,6 +315,7 @@ function todayHtml(xmas) {
     <div class="says"><p>${esc(pistaSays())}</p></div>
     <button class="meter" data-tab="climb"><span><b>${n}</b> acorns · ${CAMPS[i].name}</span><span class="track-line"><i style="width:${next ? Math.round(((n - CAMPS[i].at) / (next.at - CAMPS[i].at)) * 100) : 100}%"></i></span><small>${next ? `${next.at - n} more to ${next.name}` : "Only the offer left"}</small></button>
     ${cheer ? `<div class="cheer"><h2>From Ganesh</h2><p>${esc(cheer.text)}</p><button class="b quiet" data-do="hidecheer" data-id="${esc(cheer.id)}">Got it</button></div>` : ""}
+    ${keyHtml()}
     ${giftsHtml(xmas)}
     ${mv ? `<section class="move"><h2>${esc(mv[1])}</h2><p class="who">${esc(mv[0].role)}, ${esc(String(mv[0].company).replace(/\(.*\)/, "").trim())}</p><p>${esc(mv[2])}</p><button class="b primary" data-open="${esc(mv[0].id)}">${esc(mv[3])}</button></section>` : ""}
     <div class="doors"><button class="door core" data-tab="jobs" data-go="core"><b>Core</b><span>${un("core")} waiting</span><small>Tax brain, good chair</small></button>
@@ -604,16 +631,17 @@ const HELP = [
   ["Today", "Three jobs a day, wrapped. Open them, decide, leave. Above them is one next move, so you never have to work out where to start."],
   ["Acorns", "Every real move earns acorns and takes Pista up the mountain: skip 1, shortlist 2, ask for a referral 5, get one 10, apply 20, follow up 5, interview 50. Even a rejection earns 10, because you showed up."],
   ["Lights", "The seven bulbs are this week, Monday to Sunday. A bulb lights on any day you make a move. No streaks to break."],
-  ["The idea", "Twice a week a scan hunts jobs for you, scores them out of 100 and drops the decent ones (60+) here. You decide. Nobody applies on your behalf, ever."],
-  ["Two dashboards", "Core is the sensible-adult search: transfer pricing, in-house and GCC, ₹17 LPA and up. Sting Energy ⚡ is the experimental one: travel, ESG, CSR, impact, hospitality. No pay floor, junior titles allowed, chaos encouraged. Switch at the top; each keeps its own pipeline."],
-  ["New", "Swipe right to shortlist, left to skip (pick a reason, it teaches the scan), or tap Later. Scores: 80+ strong fit, 70–79 good, 60–69 stretch."],
+  ["The idea", "A few times a week a scan hunts jobs for you and drops the ones worth a look here. Core jobs get a score out of 100, and anything above 35 makes the list. You decide. Nobody applies on your behalf, ever."],
+  ["Two dashboards", "Core is the sensible-adult search: transfer pricing, in-house and GCC. Sting Energy ⚡ is the experimental one: travel, ESG, CSR, impact, hospitality. No pay floor, junior titles allowed, chaos encouraged. Switch at the top; each keeps its own pipeline."],
+  ["New", "Swipe right to shortlist, left to skip (pick a reason, it teaches the scan), or tap Later. Scores: 80+ strong fit, 70–79 good, 60–69 stretch, 36–59 long shot."],
   ["Referral", "Every shortlisted job stops here first. Tap the LinkedIn link, message one of the people suggested, then pick: Got referral, Asked (waiting), Not required, or No contact found. Anything but 'Asked' moves it to Apply."],
   ["Apply", "You have 24 hours from leaving Referral. Open the job, copy answers from the Application kit, apply, then tap Mark applied."],
   ["Applied", "A follow-up nudge shows up after 7 days. Tap Followed up after you check in, or Not selected if it's a no."],
   ["Talks", "Interviews and offers. Add the interview date so future-you remembers. Offers get their own celebration later."],
   ["Sting Energy", "No scores here on purpose. Each job shows the size of the leap instead: Easy switch (uses your CA skills), Stretch (some new skills), or Wild card (pure passion pick). Newest jobs come first."],
   ["Labels", "Learn on the job = a CA role next to transfer pricing that you can grow into while working; the job says what you'd pick up. Backup = Big 4 or consulting (allowed, not preferred). Visa = abroad, needs sponsorship. Tags show the travel angle: travel industry, travel for work, or remote."],
-  ["Privacy", "Your list lives in a private store only you and Ganesh can open. Ganesh also has a progress page: it shows what you shortlisted, asked, applied to and skipped, so he can cheer and help. It never shows your private notes. Your pay and notice never show on any leaderboard."],
+  ["No internet", "Tap away. Anything you do offline is kept on your phone and saved the next time you open the app with internet."],
+  ["Privacy", "Your list lives in a private store only you and Ganesh can open. Ganesh also has a progress page: it shows what you shortlisted, asked, applied to and skipped, so he can cheer and help, plus a look-only copy of your job list. It never shows your private notes. Your pay and notice never show on any leaderboard."],
 ];
 async function meSheet() {
   sheet(`<div class="ptop"><div><h2>${esc(ME.name)}</h2><p>${esc(ME.nick || "")} · Day Zero ${VERSION}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
@@ -641,11 +669,13 @@ async function openResume(path, name) {
 
 function settingsSheet() {
   sheet(`<div class="ptop"><div><h2>Settings</h2><p>Signed in as ${esc(ME.name)}</p></div><button class="b quiet close" data-do="close" aria-label="Close">✕</button></div>
-    <div class="box"><dl class="facts"><dt>Jobs</dt><dd>${jobs().length}</dd><dt>Last scan</dt><dd>${S.doc && S.doc.lastScanAt ? esc(when(ts(S.doc.lastScanAt))) : "None yet"}</dd><dt>Synced</dt><dd>${S.loadedAt ? esc(when(S.loadedAt)) : "Not this session"}</dd><dt>Version</dt><dd>${VERSION}</dd></dl></div>
+    <div class="box"><dl class="facts"><dt>Jobs</dt><dd>${allJobs().length}</dd><dt>Last scan</dt><dd>${S.doc && S.doc.lastScanAt ? esc(when(ts(S.doc.lastScanAt))) : "None yet"}</dd><dt>Synced</dt><dd>${S.loadedAt ? esc(when(S.loadedAt)) : "Not this session"}</dd><dt>Version</dt><dd>${VERSION}</dd></dl></div>
     <div class="box"><h4>Look</h4><div class="seg">${[["auto", "Auto"], ["xmas", "Christmas"], ["classic", "Everyday"]].map(([k, l]) => `<button data-do="look" data-look="${k}" aria-pressed="${S.look === k}">${l}</button>`).join("")}</div>
       <p class="hint" style="text-align:left;margin-top:8px">Auto wears Christmas until 6 January, then changes back by itself.</p></div>
-    <div class="box"><h4>On this phone</h4><p>Your access key is saved only on this phone. Remove it if you hand the phone to someone else.</p>
-      <div class="actions" style="margin-top:10px"><button class="b danger" data-do="forget">Remove key from this phone</button></div></div>`);
+    <div class="box"><h4>On this phone</h4><p>Your access key is saved only on this phone. Got a new one from Ganesh? Paste it here; the old one stays until the new one works.</p>
+      <label class="f" for="newkey" style="margin-top:10px">New access key</label><input id="newkey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"><p class="err" id="keyerr" hidden></p>
+      <div class="actions" style="margin-top:10px"><button class="b primary" data-do="savekey">Use new key</button></div>
+      <p style="margin-top:14px">Handing the phone to someone else?</p><div class="actions" style="margin-top:8px"><button class="b danger" data-do="forget">Remove key from this phone</button></div></div>`);
 }
 function sheet(html) {
   const s = $("#sheet"); s.innerHTML = `<div class="panel"><div class="grab"></div>${html}</div>`; s.hidden = false; document.body.style.overflow = "hidden";
@@ -664,6 +694,13 @@ function onSheetClick(e) {
     case "copyref": { const v = $("#refnote").value; navigator.clipboard?.writeText(v).then(() => toast("Copied. Paste it on LinkedIn, then tap Asked."), () => toast("Couldn't copy")); return; }
     case "look": S.look = t.dataset.look; ls.set("dz.look", S.look); render(); return settingsSheet();
     case "resume": return openResume(t.dataset.path, t.dataset.name);
+    case "savekey": {
+      const k = $("#newkey").value.trim(), err = $("#keyerr"); if (!k) return $("#newkey").focus();
+      if (k === S.token) { err.textContent = "That's the key you already use. Look for the newest one from Ganesh."; err.hidden = false; return; }
+      t.disabled = true; err.hidden = true;
+      useKey(k).then(() => { closeSheet(); toast("New key works. Nothing got lost."); }, (e) => { err.textContent = keyProblem(e); err.hidden = false; t.disabled = false; });
+      return;
+    }
     case "forget": ls.del("dz.token"); ls.del("dz.cache." + USER); S.token = ""; S.doc = null; return closeSheet();
   }
 }
@@ -671,7 +708,7 @@ function onSheetClick(e) {
 /* ---------- setup ---------- */
 function setupHtml() {
   return `<div class="setup"><h1>Day Zero</h1>
-    <p class="hello">Hi ${esc(ME.name)}. Paste the access key Ganesh sent you. You only do this once on this phone.</p>
+    <p class="hello">${ls.get("dz.keyDead", false) ? `Hi ${esc(ME.name)}. Your old key has retired. Ask Ganesh for a new one and paste it here. Your jobs and your taps are safe on this phone.` : `Hi ${esc(ME.name)}. Paste the access key Ganesh sent you. It lasts about a year.`}</p>
     <div><label class="f" for="key">Access key</label><input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></div>
     <p class="err" id="err" hidden></p>
     <button class="b primary" id="unlock">Unlock</button>
@@ -681,9 +718,8 @@ function bindSetup() {
   $("#unlock").onclick = async () => {
     const k = $("#key").value.trim(); const err = $("#err");
     if (!k) return;
-    $("#unlock").disabled = true; err.hidden = true; S.token = k;
-    try { const { doc, sha } = await fetchDoc(); S.doc = doc; S.sha = sha; S.loadedAt = Date.now(); ls.set("dz.token", k); ls.set("dz.cache." + USER, doc); render(); }
-    catch (e) { S.token = ""; err.textContent = e.code === "key" ? "That key didn't work. Check you copied all of it." : e.code === "perm" ? "The key works but can't open your job list. Ask Ganesh to give it Contents: Read and write." : e.code === "missing" ? "Your job list isn't set up yet. Tell Ganesh." : "Couldn't reach GitHub. Check your internet."; err.hidden = false; $("#unlock").disabled = false; }
+    $("#unlock").disabled = true; err.hidden = true;
+    try { await useKey(k); } catch (e) { err.textContent = keyProblem(e); err.hidden = false; $("#unlock").disabled = false; }
   };
 }
 
@@ -702,12 +738,15 @@ document.addEventListener("click", (e) => {
   if (t.dataset.act) return act(t.dataset.act, t.dataset.id);
   if (t.dataset.do === "refresh") return load(false);
   if (t.dataset.do === "settings") return settingsSheet();
+  if (t.dataset.do === "newkey") { settingsSheet(); $("#newkey").focus(); return $("#newkey").scrollIntoView({ block: "center" }); }
+  if (t.dataset.do === "keydone") { ls.set("dz.keySince", Date.now()); return render(); }
   if (t.dataset.do === "me") return meSheet();
   if (t.dataset.do === "hideInstall") { ls.set("dz.hideInstall", true); return render(); }
 });
 const _render = render;
 render = function () { _render(); if (S.token && S.doc && S.tab === "jobs" && S.stage === "new" && S.newView === "swipe") bindDeck(); };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.token && Date.now() - S.loadedAt > 60000) load(true); });
+addEventListener("online", () => { if (S.token) load(true); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 render();
 if (S.token) load(true);
